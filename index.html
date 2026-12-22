@@ -3632,4 +3632,139 @@ render();
  document.addEventListener('click',function(e){const nav=e.target.closest('[data-fenix-nav="Herramientas"]');if(nav){e.preventDefault();e.stopImmediatePropagation();tab='Ajustes';searchText='';document.getElementById('search').value='';render();document.getElementById('view')?.scrollIntoView({block:'start'});return}const newBtn=e.target.closest('[data-v155-new]');if(newBtn){e.preventDefault();openEditor();const kind=newBtn.dataset.v155New;document.getElementById('kind').value=kind;document.getElementById('kind').dispatchEvent(new Event('change',{bubbles:true}));document.getElementById('date').value=selected;document.getElementById('category').value=kind==='cita'?'Salud':kind==='rutina'?'Autocuidado':'Otro';return}if(e.target.closest('[data-v155-home]')){tab='Hoy';render();return}if(e.target.closest('[data-v155-export]')){document.getElementById('export')?.click();return}if(e.target.closest('[data-v155-backup]')){const panel=document.getElementById('fenix-backup-panel');if(panel){panel.scrollIntoView({block:'start'});return}document.getElementById('fenix-open-backups')?.click();return}},true);
  render();
 })();
-</script></body></html>
+</script><style id="fenix-v156-style">
+#fenix-v156-summary{border:1px solid #cbded1;background:#f6faf7;border-radius:15px;padding:14px;margin:12px 0}
+#fenix-v156-summary h2{margin:0 0 8px;font-size:1.13rem}
+.f156-stats{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+.f156-stat{border-radius:11px;background:white;padding:11px;border:1px solid #e1e9e3}
+.f156-stat strong{display:block;font-size:1.2rem;margin-top:3px}
+.f156-item{border-top:1px solid #e0e8e2;padding:10px 0}
+.f156-item small{display:block;color:#54665a}
+.f156-pill{display:inline-block;font-size:.75rem;border-radius:12px;background:#e4efe8;padding:3px 8px;margin-left:4px}
+#fenix-v156-summary details{margin:10px 0;border:1px solid #d6e3d9;border-radius:11px;padding:10px;background:white}
+#fenix-v156-summary summary{cursor:pointer;font-weight:650}
+#fenix-v156-summary button{min-height:38px}
+.f156-legacy{margin-top:12px}
+.f156-legacy summary{cursor:pointer;font-weight:600;padding:10px;background:#f3f5f3;border-radius:10px}
+#fenix-v156-agenda{border-left:4px solid #6b9b7d;padding:12px;margin:10px 0;background:#f5faf6;border-radius:10px}
+</style>
+<script id="fenix-v156-finanzas">
+(function(){'use strict';
+ const normDate=d=>{if(!d)return null;const t=new Date(d+'T12:00:00');return isNaN(t)?null:t};
+ const fmt=d=>d?new Date(d+'T12:00:00').toLocaleDateString('es-ES',{day:'numeric',month:'short'}):'—';
+ const euro=n=>Number(n||0).toLocaleString('es-ES',{style:'currency',currency:'EUR'});
+ const iso=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+ const plus=(date,n)=>{let d=normDate(date);if(!d)return date;d.setDate(d.getDate()+n);return iso(d)};
+ const monthDue=(date,ref)=>{let d=normDate(date),r=normDate(ref);if(!d||!r)return null;let y=r.getFullYear(),m=r.getMonth(),day=d.getDate();let last=new Date(y,m+1,0).getDate();return iso(new Date(y,m,Math.min(day,last)))};
+ function list(){
+  const all=[];
+  for(const p of (Array.isArray(state.monthlyExpenses)?state.monthlyExpenses:[])){
+   if(!p||!p.repeat||p.kind==='income'||!p.date)continue;
+   const d=monthDue(p.date,iso(new Date()));if(!d)continue;
+   // Recurrences are projected only after their first registration date.
+   if(d<p.date){const start=normDate(p.date),now=new Date();if(start&&now.getFullYear()===start.getFullYear()&&now.getMonth()===start.getMonth())continue}
+   all.push({id:'m'+p.id,name:p.name||'Pago recurrente',date:d,amount:Number(p.amount||0),automatic:null,source:'Movimiento mensual',paid:false});
+  }
+  for(const p of (Array.isArray(state.financePayments)?state.financePayments:[])){
+   if(!p||p.settledAt||!p.start)continue;
+   const n=p.type==='installments'?Math.min(Number(p.count)||1,36):1;
+   for(let i=0;i<n;i++){
+    if(p.paid&&p.paid[i])continue;
+    let d=p.dates&&p.dates[i];if(!d){const st=normDate(p.start);if(!st)continue;const first=new Date(st.getFullYear(),st.getMonth()+i,1);const last=new Date(first.getFullYear(),first.getMonth()+1,0).getDate();d=iso(new Date(first.getFullYear(),first.getMonth(),Math.min(st.getDate(),last)))}
+    all.push({id:'p'+p.id+'-'+i,name:p.name||'Pago pendiente',date:d,amount:Number(p.amount||0),automatic:null,source:'Cuota '+(i+1)+'/'+n,paid:false});
+   }
+  }
+  return all.sort((a,b)=>a.date.localeCompare(b.date));
+ }
+ function renderFinance(){if(tab!=='Gestiones')return;const view=document.getElementById('view');if(!view)return;
+  const old=document.getElementById('fenix-v156-summary');if(old)old.remove();
+  const items=list(),now=iso(new Date()),end=plus(now,30),upcoming=items.filter(x=>x.date>=now&&x.date<=end),overdue=items.filter(x=>x.date<now&&x.source!=='Movimiento mensual');
+  const total=upcoming.reduce((a,x)=>a+x.amount,0);
+  const escSafe=typeof esc==='function'?esc:x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const item=x=>`<div class="f156-item"><strong>${escSafe(x.name)}</strong> <span class="f156-pill">${euro(x.amount)}</span><small>${fmt(x.date)} · ${escSafe(x.source)} · ${x.automatic===null?'Cobro automático sin confirmar':x.automatic?'Automático':'Manual'}</small></div>`;
+  const el=document.createElement('section');el.id='fenix-v156-summary';el.innerHTML=`<h2>💳 Pagos recurrentes y vencimientos</h2><p class="subtle">Vista prioritaria. Los importes son previsiones basadas en tus registros; no son movimientos bancarios verificados.</p><div class="f156-stats"><div class="f156-stat"><small>Próximos 30 días</small><strong>${euro(total)}</strong></div><div class="f156-stat"><small>Próximo vencimiento</small><strong>${upcoming.length?fmt(upcoming[0].date):'Sin datos'}</strong></div></div><details open><summary>Próximos pagos (${upcoming.length})</summary>${upcoming.length?upcoming.map(item).join(''):'<p>No hay pagos previstos registrados para los próximos 30 días.</p>'}</details>${overdue.length?`<details><summary>Cuotas anteriores sin marcar (${overdue.length})</summary>${overdue.map(item).join('')}</details>`:''}<p class="subtle">Para crear o editar pagos usa los formularios originales, disponibles debajo. La distinción automático/manual y los avisos configurables todavía no se guardan en esta versión.</p>`;
+  const target=document.getElementById('v147-money')||document.getElementById('fenix-finance-panel');if(target)target.before(el);else view.prepend(el);
+  // Existing finance sections remain intact, but collapsed to keep mobile view concise.
+  for(const id of ['v147-money','fenix-finance-panel']){const sec=document.getElementById(id);if(!sec||sec.closest('.f156-legacy'))continue;const details=document.createElement('details');details.className='f156-legacy';const title=id==='v147-money'?'Movimientos y presupuestos':'Pagos pendientes y financiación';const summary=document.createElement('summary');summary.textContent=title+' · abrir para gestionar';sec.before(details);details.append(summary,sec)}
+ }
+ function renderAgenda(){if(tab!=='Hoy'&&tab!=='Semana')return;const view=document.getElementById('view');if(!view)return;document.getElementById('fenix-v156-agenda')?.remove();const now=iso(new Date()),date=tab==='Hoy'?(typeof selected!=='undefined'?selected:now):now;const items=list().filter(x=>x.date===date&&x.source!=='Movimiento mensual');if(!items.length)return;const el=document.createElement('section');el.id='fenix-v156-agenda';el.innerHTML='<strong>💳 Vencimientos a revisar · '+fmt(date)+'</strong><p class="subtle">Cuotas sin marcar como pagadas. Consulta Finanzas para gestionarlas.</p>'+items.map(x=>'<div class="f156-item">'+esc(x.name)+' · '+euro(x.amount)+'</div>').join('');view.prepend(el)}
+ const prior=render;render=function(){prior();renderFinance();renderAgenda()};render();
+})();
+</script>
+<style id="fenix-v157-finance-style">
+#fenix-v156-summary{order:0} .fenix-v157-secondary{margin:9px 0;border:1px solid #d6e3d9;border-radius:12px;background:#fff;overflow:hidden}
+.fenix-v157-secondary>summary{cursor:pointer;padding:13px;font-weight:650;color:#315b43;list-style-position:inside}
+.fenix-v157-secondary>.panel{margin:0;border:0;box-shadow:none}
+</style>
+<script id="fenix-v157-finance-layout">
+(function(){'use strict';
+ function tidy(){
+  if(typeof tab==='undefined'||tab!=='Gestiones'||(typeof searchText!=='undefined'&&searchText))return;
+  const view=document.getElementById('view');if(!view)return;
+  const sections=Array.from(view.querySelectorAll(':scope > section.panel'));
+  for(const sec of sections){
+   const h=sec.querySelector('h2,h3');if(!h)continue;
+   const heading=(h.textContent||'').trim().toLowerCase();
+   // Personal tasks do not belong in the finance screen. The stored tasks are untouched.
+   if(heading.startsWith('mis actividades')){sec.remove();continue}
+   // Financial administration and ideas remain accessible, but do not clutter the main screen.
+   let title='';
+   if(heading.includes('finanzas y gestiones'))title='Gestiones y trámites financieros';
+   else if(heading.includes('ideas para empezar')||heading.includes('ideas para emprender'))title='Ideas para emprender (opcional)';
+   else if(heading.includes('subvenciones'))title='Subvenciones y ayudas';
+   if(!title||sec.closest('.fenix-v157-secondary'))continue;
+   const d=document.createElement('details');d.className='fenix-v157-secondary';
+   const summary=document.createElement('summary');summary.textContent=title;
+   sec.before(d);d.append(summary,sec);
+  }
+ }
+ const previous=render;
+ render=function(){previous();tidy()};
+ tidy();
+})();
+</script>
+
+<style id="fenix-v159-simple-style">
+#fenix-v156-summary{margin-bottom:12px}
+.f159-fold{margin:10px 0;border:1px solid #d6e3d9;border-radius:12px;background:#fff;overflow:hidden}
+.f159-fold>summary{cursor:pointer;padding:15px;font-weight:700;color:#315b43}
+.f159-fold>section{border:0;margin:0;box-shadow:none}
+</style>
+<script id="fenix-v159-simple-finance">
+(function(){'use strict';
+ function simplify(){
+  if(typeof tab==='undefined'||tab!=='Gestiones'||(typeof searchText!=='undefined'&&searchText))return;
+  const view=document.getElementById('view');if(!view)return;
+  // Remove only presentation of unrelated records; never delete from state.
+  for(const section of Array.from(view.querySelectorAll('section.panel'))){
+   const title=(section.querySelector('h2,h3')?.textContent||'').trim().toLowerCase();
+   if(title.startsWith('mis actividades')||title.startsWith('ideas para empezar')||title.startsWith('finanzas y gestiones')){
+    const wrapper=section.closest('details.fenix-v157-secondary');
+    if(wrapper)wrapper.remove();else section.remove();
+   }
+  }
+  // No suggestions or general task lists in finances.
+  for(const d of Array.from(view.querySelectorAll('details.fenix-v157-secondary'))){
+   const title=(d.querySelector('summary')?.textContent||'').toLowerCase();
+   if(title.includes('ideas para emprender')||title.includes('gestiones y trámites'))d.remove();
+   else d.open=false;
+  }
+  const summary=document.getElementById('fenix-v156-summary');
+  if(summary){
+   const h=summary.querySelector('h2');if(h)h.textContent='💳 Pagos recurrentes y próximos vencimientos';
+   const note=Array.from(summary.querySelectorAll('p')).find(x=>x.textContent.includes('Para crear o editar pagos'));
+   if(note)note.textContent='Añade tus pagos en «Historial de gastos» o «Compras a plazos» más abajo. Los vencimientos son previsiones, no cargos bancarios confirmados.';
+  }
+  const money=document.querySelector('details.f156-legacy:has(#v147-money)');
+  if(money){money.open=false;const label=money.querySelector(':scope > summary');if(label)label.textContent='📊 Historial de gastos · abrir para consultar o añadir';}
+  const installments=document.querySelector('details.f156-legacy:has(#fenix-finance-panel)');
+  if(installments){installments.open=false;const label=installments.querySelector(':scope > summary');if(label)label.textContent='💳 Compras a plazos y pagos pendientes · abrir para gestionar';}
+  // Make legacy panels concise and closed initially.
+  for(const d of view.querySelectorAll('details.f156-legacy'))d.open=false;
+ }
+ const previous=render;
+ render=function(){previous();simplify()};
+ simplify();
+})();
+</script>
+</body></html>
