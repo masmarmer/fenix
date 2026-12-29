@@ -5189,4 +5189,72 @@ render();
 })();
 
 </script>
+<style id="fenix-v166-home-style">
+#f162-home .f166-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}
+#f162-home .f166-summary button{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;min-height:84px;gap:4px;padding:12px;text-align:left;background:#fffefa;border:1px solid #e1e3dd;border-radius:16px;box-shadow:none;color:#234448;white-space:normal;line-height:1.2}
+#f162-home .f166-summary strong{font-size:clamp(23px,5vw,32px);font-weight:750;color:#234448}
+#f162-home .f166-summary small{font-size:clamp(11px,2.7vw,14px);color:#52716c;line-height:1.3}
+#f162-home .f166-summary button[aria-pressed=true]{border-color:#b45e50;box-shadow:inset 0 0 0 1px #b45e50;background:#fcf2ec}
+#f162-home [data-f166-hidden]{display:none!important}
+#f162-home .f166-filter{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 10px;color:#52716c;font-size:13px}
+#f162-home .f166-filter button{padding:7px 10px;font-size:12px}
+#f162-home .f166-filter[hidden]{display:none!important}
+@media(max-width:370px){#f162-home .f166-summary{gap:5px}#f162-home .f166-summary button{padding:9px 7px;min-height:77px}}
+@media print{#f162-home .f166-filter,#f162-home .f166-summary{display:none!important}#f162-home [data-f166-hidden]{display:revert!important}}
+</style>
+<script id="fenix-v166-home">
+(()=>{
+'use strict';
+let mode='all', lastDate='';
+const node=(tag,cls,label)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(label!==undefined)n.textContent=label;return n};
+function enhance(){
+ const root=document.getElementById('f162-home');
+ if(!root){mode='all';lastDate='';return}
+ if(root.querySelector('.f166-summary'))return;
+ const date=root.querySelector('.f162-daynav input')?.value||'';
+ if(date!==lastDate){lastDate=date;mode='all'}
+ const cards=[...root.querySelectorAll(':scope > .f162-home-card')];
+ const heading=(c)=>c.querySelector('h3')?.textContent?.trim();
+ const agenda=cards.find(c=>heading(c)==='Mi agenda');
+ if(!agenda)return;
+ const timeline=agenda.querySelector('.f162-timeline');
+ if(!timeline)return;
+ const rows=[...timeline.querySelectorAll('.f162-day-row')];
+ const specials=[...agenda.querySelectorAll(':scope > .entry, :scope > .f162-special')];
+ const cites=rows.filter(r=>!r.querySelector('input[data-check]'));
+ const pending=rows.filter(r=>{const check=r.querySelector('input[data-check]');return check&&!check.checked});
+ const done=rows.filter(r=>r.querySelector('input[data-check]')?.checked);
+ const projects=state.tasks.filter(t=>t.kind==='proyecto'&&(t.projectStatus||'marcha')==='marcha').length;
+ const summary=node('div','f166-summary');summary.setAttribute('aria-label','Resumen del día');
+ const filters=node('div','f166-filter');const label=node('span');const reset=node('button','','Ver toda la agenda');reset.type='button';filters.append(label,reset);agenda.querySelector('.f162-card-head')?.after(filters);
+ const empty=node('p','f162-quiet');empty.setAttribute('role','status');empty.hidden=true;empty.style.display='none';agenda.append(empty);
+ const initialEmpty=timeline.querySelector(':scope > .f162-quiet');
+ const buttons={};
+ const apply=()=>{
+   const selected=mode==='citas'?new Set([...cites,...specials]):mode==='pendientes'?new Set(pending):null;
+   for(const r of [...rows,...specials]){if(selected&&!selected.has(r))r.setAttribute('data-f166-hidden','');else r.removeAttribute('data-f166-hidden')}
+   if(initialEmpty){if(selected)initialEmpty.setAttribute('data-f166-hidden','');else initialEmpty.removeAttribute('data-f166-hidden')}
+   filters.hidden=!selected;
+   label.textContent=mode==='citas'?'Citas y eventos':mode==='pendientes'?'Actividades pendientes':'';
+   empty.hidden=!selected||selected.size>0;empty.style.display=empty.hidden?'none':'';
+   empty.textContent=mode==='citas'?'No hay citas ni eventos en este día.':'No hay actividades pendientes en este día.';
+   for(const key of ['citas','pendientes'])buttons[key]?.setAttribute('aria-pressed',String(mode===key));
+ };
+ const add=(key,n,text,action)=>{const b=node('button');b.type='button';b.append(node('strong','',String(n)),node('small','',text));b.onclick=action;summary.append(b);buttons[key]=b;return b};
+ const filter=(key)=>{mode=mode===key?'all':key;apply();agenda.scrollIntoView({block:'nearest',behavior:'smooth'})};
+ add('citas',cites.length+specials.length,'Citas y eventos',()=>filter('citas'));
+ const pb=add('pendientes',pending.length,'Actividades pendientes',()=>filter('pendientes'));pb.setAttribute('aria-label',pending.length+' actividades pendientes; '+done.length+' realizadas');
+ const project=add('proyectos',projects,'Proyectos en marcha',()=>document.querySelector('[data-fenix-nav="Creatividad"]')?.click());
+ project.title='Proyectos registrados en marcha';
+ reset.onclick=()=>{mode='all';apply()};
+ const tools=root.querySelector('.f163-home-tools');(tools||root.querySelector('.f162-daynav')).before(summary);
+ // Move the existing cards, never copy or re-create records or detach handlers.
+ const thought=root.querySelector('.f163-thought'),info=root.querySelector('.f163-day-info');
+ const routine=cards.find(c=>heading(c)==='Rutinas flexibles'),alerts=cards.find(c=>heading(c)==='Avisos');
+ for(const card of [agenda,routine,alerts,thought,info])if(card)root.append(card);
+ apply();
+}
+const previous=render;render=function(){const result=previous.apply(this,arguments);enhance();return result};render();
+})();
+</script>
 </body></html>
