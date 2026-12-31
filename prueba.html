@@ -5111,7 +5111,7 @@ async function one(p,q){
  guardSource();if(signature(snapshot(q.day,p.maskHealth))!==signature(q))throw Error('La agenda cambió mientras se sincronizaba. Se reintentará.');
  // Check other installations before creating; the per-activation deterministic id prevents duplicate retries.
  const list=await fenixGoogleAPI(ep(p.calendarId)+'?'+new URLSearchParams({maxResults:'250',privateExtendedProperty:DAY+'='+q.day,showDeleted:'false'}));
- if(list.nextPageToken||(list.items||[]).some(e=>meta(e)[MARK]==='1'&&meta(e)[DAY]===q.day&&e.status!=='cancelled'&&!own(e,p,q.day)))throw Error('Otro navegador ya publica la agenda de este día. Desactívalo antes de continuar.');
+ if(list.nextPageToken||(list.items||[]).some(e=>meta(e)[MARK]==='1'&&meta(e)[DAY]===q.day&&e.status!=='cancelled'&&!own(e,p,q.day)))throw Error('Otro navegador ya publica la agenda de este día. Pulsa «Recuperar agenda del widget» desde el navegador que contiene tus actividades.');
  if(!sameSource(p))throw Error('La sincronización se ha detenido.');guardSource();if(signature(snapshot(q.day,p.maskHealth))!==signature(q))throw Error('La agenda cambió mientras se sincronizaba. Se reintentará.');
  await fenixGoogleAPI(ep(p.calendarId)+'?sendUpdates=none','POST',payload(q,p,true));return true;
 }
@@ -5126,6 +5126,40 @@ async function removeOwned(p,days){
   if(!e.etag)throw Error('No se pudo verificar un resumen; no se ha eliminado.');
   await fenixGoogleAPI(ep(p.calendarId,e.id)+'?sendUpdates=none','DELETE',undefined,{'If-Match':e.etag});
  }
+}
+// Recovery is scoped to the next seven dates and only exact machine-generated all-day mirrors.
+function strictMirror(e,day){
+ const m=meta(e),owner=m[OWNER];if(!dateOK(day)||!(/^[a-f0-9]{32}$/).test(owner||'')||e.status==='cancelled')return false;
+ if(!own(e,{owner},day)||e.end?.date!==add(day,1)||e.start?.dateTime||e.end?.dateTime||e.recurringEventId||(e.recurrence||[]).length||e.location||e.conferenceData||(e.attachments||[]).length)return false;
+ if(e.visibility!=='private'||e.transparency!=='transparent'||e.reminders?.useDefault!==false||(e.reminders?.overrides||[]).length||!e.etag)return false;
+ if(typeof e.description!=='string'||!/^FENIX_WIDGET_AGENDA_V1:[A-Za-z0-9+/=]+$/.test(e.description))return false;
+ const q=decode(e.description);return !!q&&q.day===day&&q.rows.length<=100&&q.omitted>=0&&Number.isFinite(Date.parse(q.updated))&&q.rows.every(r=>Array.isArray(r)&&r.length===4&&r.slice(0,3).every(x=>typeof x==='string')&&typeof r[3]==='boolean');
+}
+async function foreignMirrors(p,days){
+ const wanted=new Set(days);
+ const list=await fenixGoogleAPI(ep(p.calendarId)+'?'+new URLSearchParams({maxResults:'250',privateExtendedProperty:MARK+'=1',showDeleted:'false'}));
+ if(list.nextPageToken)throw Error('Demasiados resúmenes para verificar. No se ha retirado ninguno.');
+ const found=(list.items||[]).filter(e=>e.status!=='cancelled'&&meta(e)[MARK]==='1'&&wanted.has(meta(e)[DAY])&&meta(e)[OWNER]!==p.owner);
+ if(found.some(e=>!strictMirror(e,meta(e)[DAY])))throw Error('Hay un resumen modificado o no verificable. No se ha retirado ninguno.');
+ return found;
+}
+async function removeForeignConfirmed(p,found,days){
+ const wanted=new Set(days);
+ // Revalidate ALL the selected records before deleting any. If anything changed, ask again.
+ const verified=[];
+ for(const e of found){
+  if(!sameSource(p))throw Error('La configuración cambió. Vuelve a abrir la agenda.');
+  guardSource();let live;
+  try{live=await fenixGoogleAPI(ep(p.calendarId,e.id))}catch(err){if(err.status===404||err.status===410)continue;throw err}
+  if(!wanted.has(meta(live)[DAY])||meta(live)[OWNER]===p.owner||!strictMirror(live,meta(live)[DAY])||live.etag!==e.etag)throw Error('Un resumen cambió mientras se comprobaba. No se ha retirado ninguno.');
+  verified.push(live);
+ }
+ for(const e of verified){
+  if(!sameSource(p))throw Error('La configuración cambió. Repite la recuperación si hace falta.');
+  guardSource();
+  try{await fenixGoogleAPI(ep(p.calendarId,e.id)+'?sendUpdates=none','DELETE',undefined,{'If-Match':e.etag})}catch(err){if(err.status!==404&&err.status!==410)throw err}
+ }
+ return verified.length;
 }
 let busy=false,linked=[],lastSignature='',lastCheck=0,lastAttempt=0,failed=false,status='',timer=null;
 function note(s){status=s;updatePanel()}
@@ -5150,13 +5184,13 @@ async function sync(force=false){
 }
 function schedule(){clearTimeout(timer);const p=pref();if(p.enabled&&available()&&!document.hidden)timer=setTimeout(()=>sync(),1000)}
 const dlg=document.createElement('dialog');dlg.id='f165-widget-dialog';
-dlg.innerHTML='<h2>Agenda en el widget</h2><p>El widget puede mostrar hoy y mañana, o siete días desde hoy si lo autorizas. Se envía a Google un resumen privado por día, con las rutinas elegidas y su estado, sin invitados, sin avisos y sin bloquear horarios. Los nombres, horas, categorías y estados se comparten con el calendario seleccionado; no se envían notas, correos, direcciones ni registros de salud. Elige un calendario personal que no compartas. Activa esta función en un único navegador.</p><div id="f165-status" class="f164-summary" role="status"></div><div class="f164-ops"><button type="button" id="f165-connect">Conectar Google</button><button type="button" id="f165-calendars">Elegir calendario</button></div><label>Calendario personal del widget<select id="f165-calendar"><option value="">Selecciona un calendario</option></select></label><label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="f165-mask" style="width:20px;height:20px;margin:0">Ocultar títulos de la categoría Salud</label><p class="subtle">Si otras categorías contienen información sensible, sus títulos también se enviarán. Solo se actualiza con Fénix abierto, conexión activa y Google autorizado. El widget no puede acceder directamente a Chrome. Para ver los siete días, cierra las pestañas de versiones de prueba anteriores.</p><details><summary>Vista previa de hoy (sin enviar)</summary><div id="f165-preview"></div></details><div class="f164-ops"><button type="button" id="f165-enable" class="primary">Activar agenda en widget</button><button type="button" id="f165-week">Ampliar a 7 días</button><button type="button" id="f165-sync">Actualizar ahora</button><button type="button" id="f165-stop">Desactivar y retirar resúmenes</button><button type="button" id="f165-close">Cerrar</button></div>';
+dlg.innerHTML='<h2>Agenda en el widget</h2><p>El widget puede mostrar hoy y mañana, o siete días desde hoy si lo autorizas. Se envía a Google un resumen privado por día, con las rutinas elegidas y su estado, sin invitados, sin avisos y sin bloquear horarios. Los nombres, horas, categorías y estados se comparten con el calendario seleccionado; no se envían notas, correos, direcciones ni registros de salud. Elige un calendario personal que no compartas. Activa esta función en un único navegador.</p><div id="f165-status" class="f164-summary" role="status"></div><div class="f164-ops"><button type="button" id="f165-connect">Conectar Google</button><button type="button" id="f165-calendars">Elegir calendario</button></div><label>Calendario personal del widget<select id="f165-calendar"><option value="">Selecciona un calendario</option></select></label><label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="f165-mask" style="width:20px;height:20px;margin:0">Ocultar títulos de la categoría Salud</label><p class="subtle">Si otras categorías contienen información sensible, sus títulos también se enviarán. Solo se actualiza con Fénix abierto, conexión activa y Google autorizado. El widget no puede acceder directamente a Chrome. Para ver los siete días, cierra las pestañas de versiones de prueba anteriores.</p><details><summary>Vista previa de hoy (sin enviar)</summary><div id="f165-preview"></div></details><div class="f164-ops"><button type="button" id="f165-enable" class="primary">Activar agenda en widget</button><button type="button" id="f165-recover" class="primary">Recuperar agenda del widget</button><button type="button" id="f165-week">Ampliar a 7 días</button><button type="button" id="f165-sync">Actualizar ahora</button><button type="button" id="f165-stop">Desactivar y retirar resúmenes</button><button type="button" id="f165-close">Cerrar</button></div>';
 document.body.append(dlg);
 function preview(){const box=$('f165-preview');if(!box)return;box.replaceChildren();let all=rowsFor(todayKey(),$('f165-mask').checked);for(const r of all){const p=document.createElement('p');p.style.margin='6px 0';p.textContent=(r[3]?'✓ ':'')+r[0]+' · '+r[1]+' · '+r[2];box.append(p)}if(!all.length)box.textContent='No hay actividades programadas para hoy.'}
 function updatePanel(){
  if(!dlg.open)return;const p=pref(),ready=available();
  $('f165-status').textContent=(p.enabled?'Activado · '+horizon(p)+' días · '+p.calendarName:'Desactivado')+' · '+(!ready?(status?status+' ':'' )+'Google no está conectado. Los resúmenes anteriores no se actualizan.':status||(p.last?'Última confirmación: '+new Date(p.last).toLocaleString('es-ES'):'Aún no se ha enviado ninguna agenda.'));
- $('f165-connect').disabled=location.protocol!=='https:'||ready||busy;$('f165-calendars').disabled=!ready||busy||!!p.calendarId;$('f165-enable').disabled=busy||!ready||p.enabled||!!p.calendarId||!linked.some(c=>c.id===$('f165-calendar').value);$('f165-week').disabled=busy||!ready||!p.enabled;$('f165-week').textContent=horizon(p)===7?'Volver a 2 días':'Ampliar a 7 días';$('f165-sync').disabled=busy||!ready||!p.enabled;$('f165-stop').disabled=busy||!p.calendarId;$('f165-calendar').disabled=busy||!!p.calendarId;$('f165-mask').disabled=busy||!!p.calendarId;preview();
+ $('f165-connect').disabled=location.protocol!=='https:'||ready||busy;$('f165-calendars').disabled=!ready||busy||!!p.calendarId;$('f165-enable').disabled=busy||!ready||p.enabled||!!p.calendarId||!linked.some(c=>c.id===$('f165-calendar').value);$('f165-recover').disabled=busy||!ready||!p.enabled;$('f165-recover').hidden=!p.enabled;$('f165-week').disabled=busy||!ready||!p.enabled;$('f165-week').textContent=horizon(p)===7?'Volver a 2 días':'Ampliar a 7 días';$('f165-sync').disabled=busy||!ready||!p.enabled;$('f165-stop').disabled=busy||!p.calendarId;$('f165-calendar').disabled=busy||!!p.calendarId;$('f165-mask').disabled=busy||!!p.calendarId;preview();
 }
 async function loadCalendars(){
  try{linked=await calendarList();const p=pref(),sel=$('f165-calendar');sel.replaceChildren(new Option('Selecciona tu calendario personal',''));for(const c of linked)sel.append(new Option(c.summary||c.id,c.id));
@@ -5172,6 +5206,26 @@ $('f165-enable').onclick=async()=>{
  try{guardSource();const p={owner:uid(),enabled:true,calendarId:cal.id,calendarName:cal.summary||cal.id,maskHealth:$('f165-mask').checked,last:'',days:2};setPref(p);lastSignature='';status='';updatePanel();await sync(true)}catch(e){note(e.message)}
 };
 $('f165-sync').onclick=()=>sync(true);
+$('f165-recover').onclick=async()=>{
+ if(!available()||busy)return;const p=pref();if(!p.enabled)return;
+ let proceed=false;busy=true;updatePanel();
+ try{
+  guardSource();
+  const day=todayKey(),days=windowDays({...p,days:7},day);
+  if(!state.tasks.length)throw Error('Esta copia no contiene actividades. Abre tu agenda habitual antes de recuperar el widget.');
+  await verifyCalendar(p);if(!sameSource(p))throw Error('La configuración cambió.');
+  const found=await foreignMirrors(p,days),count=rowsFor(day,p.maskHealth).length;
+  if(!confirm('Usar este navegador como origen de la agenda del widget durante siete días. Hoy tienes '+count+' actividades. Se retirarán '+found.length+' resúmenes automáticos del otro navegador en tu calendario personal y se compartirán nombres, horas, categorías y estados de esta agenda; no se borrará ninguna cita, aviso ni tarea. Cierra las otras pestañas de Fénix. ¿Continuar?'))return;
+  if(!sameSource(p)||todayKey()!==day)throw Error('La configuración o la fecha cambió. Vuelve a intentarlo.');
+  guardSource();
+  await removeForeignConfirmed(p,found,days);
+  if(!sameSource(p))throw Error('La configuración cambió.');
+  setPref({...p,days:7});lastSignature='';failed=false;status='';proceed=true;
+ }catch(e){note('No se completó la recuperación: '+String(e.message||e).slice(0,300))}
+ finally{busy=false;updatePanel()}
+ if(proceed)await sync(true);
+};
+
 $('f165-week').onclick=async()=>{
  if(!available()||busy)return;const p=pref();if(!p.enabled)return;
  const days=horizon(p)===7?2:7;
