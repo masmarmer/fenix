@@ -5548,12 +5548,16 @@ function savePlan(chosen){
 }
 let rows=[],draftRange=null;
 const dlg=mk('dialog');dlg.id='f169-week-dialog';
-dlg.innerHTML='<h2>Organiza mi semana</h2><p>Escribe o dicta lo que tienes pendiente. Fénix propone horarios libres sin mover tus citas y rutinas.</p><div class="f169-grid"><label>Desde<input id="f169-start" type="date"></label><label>Organizar<select id="f169-count"><option value="7">7 días</option><option value="1">Solo un día</option></select></label></div><details id="f172-saved"><summary id="f172-saved-title">Planificación ya guardada</summary><div id="f172-saved-list"></div></details><label for="f169-input">Escribe o dicta tu lista</label><textarea id="f169-input" maxlength="12000" placeholder="Preparar materiales el lunes a las 11:00, revisar un proyecto el miércoles, ordenar el taller"></textarea><small class="f172-hint">Toca el texto y usa el micrófono del teclado de tu móvil. Separa las actividades con comas, puntos o nuevas líneas. No se activa un micrófono de Fénix.</small><div class="f169-grid"><label>Carga<select id="f169-load"><option value="normal">Equilibrada · hasta 2 bloques/día</option><option value="light">Poca energía · 1 bloque/día</option></select></label><div class="f169-buttons"><button id="f169-generate" type="button" class="primary">Proponer horarios</button></div></div><details><summary>Cómo organiza y formato de importación</summary><p>Motor local, sin IA conectada. Respeta las horas de tu agenda Fénix, con 10 minutos de margen y tiempo libre entre bloques. Si falta duración, estima 45 minutos por actividad; puedes ajustarla en la propuesta. No conoce todos los compromisos de Google Calendar ni los que no hayas registrado.</p><p>Puedes dictar varias actividades separadas por comas o puntos y mencionar días, horas y duración. Las cantidades explícitas de fajines, neceseres, bolsos o cintas se proponen como tareas separadas. También puedes usar una actividad por línea, o el formato: fecha AAAA-MM-DD | hora HH:mm | minutos | categoría | actividad. Las fechas propuestas se conservan; las horas se ajustan si hay conflicto. La carga equilibrada limita a 180 minutos de tareas nuevas por día (90 en carga suave).</p></details><div id="f169-status" class="f169-status" role="status" aria-live="polite"></div><section id="f169-preview" hidden><h3>Tu propuesta</h3><p>Elige lo que quieres añadir. Puedes modificar horarios y activar avisos solo donde los necesites. Las citas y rutinas anteriores no cambian.</p><div id="f169-rows"></div><div class="f169-bottom"><p id="f169-count-label"></p><button id="f169-save" type="button" class="primary" style="width:100%">Añadir a mi agenda</button></div></section><div class="f169-buttons"><button id="f169-close" type="button">Cerrar</button></div>';
+dlg.innerHTML='<h2>Organiza mi semana</h2><p>Escribe o dicta lo que tienes pendiente. Fénix propone horarios libres sin mover tus citas y rutinas.</p><div class="f169-grid"><label>Desde<input id="f169-start" type="date"></label><label>Organizar<select id="f169-count"><option value="7">7 días</option><option value="1">Solo un día</option></select></label></div><details id="f172-saved"><summary id="f172-saved-title">Planificación ya guardada</summary><div id="f172-saved-list"></div></details><label for="f169-input">Escribe o dicta tu lista</label><textarea id="f169-input" maxlength="12000" placeholder="Preparar materiales el lunes a las 11:00, revisar un proyecto el miércoles, ordenar el taller"></textarea><small class="f172-hint">Toca el texto y usa el micrófono del teclado de tu móvil. Separa las actividades con comas, puntos o nuevas líneas. No se activa un micrófono de Fénix.</small><div class="f169-grid"><label>Carga<select id="f169-load"><option value="normal">Equilibrada · hasta 2 bloques/día</option><option value="light">Poca energía · 1 bloque/día</option></select></label><div class="f169-buttons"><button id="f169-generate" type="button" class="primary">Proponer horarios</button></div></div><details><summary>Cómo organiza y formato de importación</summary><p>Motor local, sin IA conectada. Respeta las horas de tu agenda Fénix, con 10 minutos de margen y tiempo libre entre bloques. Si falta duración, estima 45 minutos por actividad; puedes ajustarla en la propuesta. No conoce todos los compromisos de Google Calendar ni los que no hayas registrado.</p><p>Puedes dictar varias actividades separadas por comas o puntos y mencionar días, horas y duración. Las cantidades explícitas de fajines, neceseres, bolsos o cintas se proponen como tareas separadas. También puedes usar una actividad por línea, o el formato: fecha AAAA-MM-DD | hora HH:mm | minutos | categoría | actividad. Las fechas propuestas se conservan; las horas se ajustan si hay conflicto. La carga equilibrada limita a 180 minutos de tareas nuevas por día (90 en carga suave).</p></details><div id="f169-status" class="f169-status" role="status" aria-live="polite"></div><section id="f169-preview" hidden><h3>Tu propuesta</h3><p>Elige lo que quieres añadir. Puedes modificar horarios y activar avisos solo donde los necesites. Las citas y rutinas anteriores no cambian.</p><div id="f173-plan-warning" class="f173-preview-warning" role="status" hidden></div><div id="f169-rows"></div><div class="f169-bottom"><p id="f169-count-label"></p><button id="f169-save" type="button" class="primary" style="width:100%">Añadir a mi agenda</button></div></section><div class="f169-buttons"><button id="f169-close" type="button">Cerrar</button></div>';
 document.body.append(dlg);
 const status=(msg,warning=false)=>{const n=by('f169-status');n.textContent=msg;n.classList.toggle('f169-warn',warning)};
 function updateCount(){
  const chosen=rows.filter(r=>r.chosen);by('f169-count-label').textContent=chosen.length+' actividades seleccionadas · '+chosen.filter(r=>r.alarm).length+' avisos';
  by('f169-save').disabled=!chosen.length;
+ const warning=by('f173-plan-warning');
+ const similar=window.f173ProposalWarnings?.(chosen)||[];
+ if(warning){warning.replaceChildren();warning.hidden=!similar.length;if(similar.length){warning.append(mk('strong','','Posibles actividades duplicadas'));for(const w of similar)warning.append(mk('div','',dayText(w.day)+': «'+w.row.name+'» se parece a «'+w.other.name+'»'+(w.existing?' (ya en tu agenda)':' (en la propuesta)')+'.'));warning.append(mk('div','','Desmarca o cambia de día una de ellas si no quieres hacer las dos.'));}}
+
 }
 function showRows(){
  const list=by('f169-rows');list.replaceChildren();
@@ -5567,7 +5571,7 @@ function showRows(){
   if(!r.skipped){
    const grid=mk('div','f169-grid'),dl=mk('label','','Día'),date=mk('input');date.type='date';date.value=r.date;date.min=draftRange.start;date.max=add(draftRange.start,draftRange.count-1);date.setAttribute('aria-label','Día de '+r.name);
    const tl=mk('label','','Hora'),time=mk('input');time.type='time';time.value=r.time;time.setAttribute('aria-label','Hora de '+r.name);
-   date.onchange=()=>{r.date=date.value;};time.onchange=()=>{r.time=time.value;};dl.append(date);tl.append(time);grid.append(dl,tl);card.append(grid);
+   date.onchange=()=>{r.date=date.value;updateCount()};time.onchange=()=>{r.time=time.value;updateCount()};dl.append(date);tl.append(time);grid.append(dl,tl);card.append(grid);
    const editGrid=mk('div','f169-grid'),du=mk('label','','Duración (min)'),di=mk('input');di.type='number';di.min='15';di.max='180';di.step='5';di.value=r.duration;di.setAttribute('aria-label','Duración de '+r.name);di.onchange=()=>{r.duration=Number(di.value);info.textContent=r.category+' · '+r.duration+' min'};du.append(di);
    const cat=mk('label','','Categoría'),select=mk('select');select.setAttribute('aria-label','Categoría de '+r.name);for(const c of categories){const opt=mk('option','',c);opt.value=c;select.append(opt)}select.value=r.category;select.onchange=()=>{r.category=select.value;info.textContent=r.category+' · '+r.duration+' min'};cat.append(select);editGrid.append(du,cat);card.append(editGrid);
    const alarm=mk('label','f169-check'),a=mk('input');a.type='checkbox';a.checked=r.alarm;a.onchange=()=>{r.alarm=a.checked;updateCount()};alarm.append(a,mk('span','','Avisarme a esa hora'));card.append(alarm);
@@ -5595,8 +5599,8 @@ by('f169-generate').onclick=()=>{
 by('f169-save').onclick=()=>{
  try{
   if(!draftRange)err('Genera primero una propuesta.');
-  const chosen=validateRows(rows,draftRange.start,draftRange.count),alarms=chosen.filter(r=>r.alarm).length;
-  if(!confirm('¿Añadir '+chosen.length+' actividades nuevas a tu agenda'+(alarms?' y configurar '+alarms+' avisos de Google Calendar (requieren sincronización)':' sin avisos nuevos')+'? No se modificará lo que ya tienes. Si has activado la agenda del widget, los títulos de las actividades se compartirán con tu calendario según esa configuración.'))return;
+  const chosen=validateRows(rows,draftRange.start,draftRange.count),alarms=chosen.filter(r=>r.alarm).length,similar=window.f173ProposalWarnings?.(chosen)||[];
+  if(!confirm('¿Añadir '+chosen.length+' actividades nuevas a tu agenda'+(alarms?' y configurar '+alarms+' avisos de Google Calendar (requieren sincronización)':' sin avisos nuevos')+'? '+(similar.length?'Hay '+similar.length+' posibles duplicados que has mantenido seleccionados. ':'')+'No se modificará lo que ya tienes. Si has activado la agenda del widget, los títulos de las actividades se compartirán con tu calendario según esa configuración.'))return;
   const added=savePlan(chosen);const first=[...added].sort((a,b)=>a.date.localeCompare(b.date))[0];
   rows=[];draftRange=null;by('f169-preview').hidden=true;by('f169-input').value='';dlg.close();selected=first.date;tab='Hoy';searchText='';if(by('search'))by('search').value='';render();
   alert('Se añadieron '+added.length+' actividades.'+(alarms?' Los avisos se gestionan en Mis avisos cuando Google esté conectado.':'')+' Si la agenda del widget está activada, se actualizará al sincronizarse.');
@@ -5839,6 +5843,93 @@ render=function(){
  }
  return result;
 };
+render();
+})();
+</script>
+<style id="fenix-v173-duplicates-style">
+#f173-day-alert{background:#fcf4e9;border-color:#e4cfb9;color:#674c39}
+#f173-day-alert h3{margin:0 0 6px;color:#674c39}
+#f173-day-alert p{font-size:13px;line-height:1.45;margin:6px 0}
+#f173-day-alert .f173-pair{background:#fffefa;border:1px solid #eadbcc;border-radius:12px;padding:10px;margin:9px 0 0}
+#f173-day-alert .f173-line{display:flex;align-items:center;gap:8px;justify-content:space-between;margin:5px 0}
+#f173-day-alert .f173-line strong{display:block;color:#214548;overflow-wrap:anywhere;font-size:14px}
+#f173-day-alert .f173-line small{display:block;color:#6b6f66;font-size:12px}
+#f173-day-alert button{min-height:36px;font-size:12px;white-space:normal;flex:none}
+#f173-day-alert .f173-keep{margin-top:7px;min-height:34px}
+.f173-preview-warning{color:#78543c;background:#f9eee4;border:1px solid #e8d4c2;border-radius:10px;padding:9px 11px;margin:10px 0;line-height:1.4;font-size:14px}
+.f173-preview-warning[hidden]{display:none!important}
+@media print{#f173-day-alert,.f173-preview-warning{display:none!important}}
+</style>
+<script id="fenix-v173-duplicates">
+(function(){
+'use strict';
+const normalize=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const walk=/^(?:dar (?:un )?)?(?:paseo|pasear|caminar|caminata)(?: (?:suave|liger[oa]|cort[oa]|larg[oa]|tranquil[oa]|a pie|al aire libre|diari[oa]|de \d+ (?:min|minutos)))?$/;
+const eligible=t=>t&&['tarea','rutina','proyecto'].includes(t.kind||'tarea');
+const person=t=>t.owner||'Yo';
+function match(a,b){
+ if(!eligible(a)||!eligible(b)||person(a)!==person(b))return false;
+ const x=normalize(a.name),y=normalize(b.name);
+ return !!x&&!!y&&(x===y||(walk.test(x)&&walk.test(y)));
+}
+function activeRows(day){
+ const chosen=new Set(state.fenixDayChoices?.[day]||[]);
+ return entries(day).filter(t=>eligible(t)&&state.tasks.some(x=>x.id===t.id)&&(!((t.kind==='rutina'||t.category==='Ejercicio')&&!t.time&&t.category!=='Salud')||chosen.has(t.id)||state.done?.[t.id+'@'+day]));
+}
+function pairs(rows,day,done={}){
+ const out=[];
+ for(let i=0;i<rows.length;i++)for(let j=i+1;j<rows.length;j++){
+  const a=rows[i],b=rows[j];if(String(a.id)===String(b.id)||!match(a,b)||(done[a.id+'@'+day]&&done[b.id+'@'+day]))continue;
+  out.push([a,b]);
+ }
+ return out;
+}
+// Only warn about selected proposals and existing activities for the same day.
+// The existing planner's exact-name and overlap validation remains unchanged.
+function proposalWarnings(chosen,lookup){
+ const warnings=[];
+ for(let i=0;i<chosen.length;i++){
+  const r=chosen[i];if(!r.chosen||r.skipped||!r.date)continue;
+  for(const t of lookup(r.date))if(match(r,t))warnings.push({row:r,other:t,day:r.date,existing:true});
+  for(let j=0;j<i;j++){const q=chosen[j];if(q.chosen&&!q.skipped&&q.date===r.date&&match(r,q))warnings.push({row:r,other:q,day:r.date,existing:false});}
+ }
+ return warnings;
+}
+window.f173ProposalWarnings=rows=>proposalWarnings(rows,activeRows);
+const node=(tag,cls,txt)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(txt!==undefined)n.textContent=txt;return n};
+const dismissed=new Set();
+const pairKey=(a,b,d)=>JSON.stringify([d,[String(a.id),String(b.id)].sort()]);
+const canChangeSession=t=>['rutina','tarea'].includes(t.kind)&&((t.repeat&&t.repeat!=='none')||t.category==='Ejercicio');
+function renderDay(){
+ const root=document.getElementById('f162-home');if(!root)return;
+ root.querySelector('#f173-day-alert')?.remove();
+ const day=selected||iso(new Date()),all=pairs(activeRows(day),day,state.done||{}).filter(([a,b])=>!dismissed.has(pairKey(a,b,day)));
+ if(!all.length)return;
+ const box=node('section','f162-home-card');box.id='f173-day-alert';
+ box.append(node('h3','','Posibles actividades duplicadas'),node('p','','Son actividades parecidas del mismo día. Pueden ser intencionadas; no se ha borrado ni cambiado nada.'));
+ for(const [a,b] of all){
+  const pair=node('div','f173-pair');
+  for(const t of [a,b]){
+   const line=node('div','f173-line'),info=node('div'),done=!!state.done?.[t.id+'@'+day];
+   info.append(node('strong','',t.name),node('small','',[t.time||'Flexible',t.category,done?'Realizada':'Pendiente'].filter(Boolean).join(' · ')));
+   line.append(info);
+   if(!done){
+    const review=node('button','mini',canChangeSession(t)?'Cambiar sesión':'Revisar');review.type='button';
+    review.setAttribute('aria-label',(canChangeSession(t)?'Cambiar sesión de ':'Revisar ')+t.name);
+    if(canChangeSession(t)){review.dataset.v147Occ=String(t.id);review.dataset.v147Day=day;}
+    else review.onclick=()=>openEditor(t.id);
+    line.append(review);
+   }
+   pair.append(line);
+  }
+  const keep=node('button','f173-keep mini','Mantener ambas por ahora');keep.type='button';keep.onclick=()=>{dismissed.add(pairKey(a,b,day));renderDay()};pair.append(keep);
+  box.append(pair);
+ }
+ const agenda=root.querySelector('.f162-timeline')?.closest('.f162-home-card');
+ if(agenda)agenda.before(box);else root.append(box);
+}
+const before=render;
+render=function(){const result=before.apply(this,arguments);try{renderDay()}catch(e){console.warn('Revisión de actividades parecidas',e)}return result};
 render();
 })();
 </script>
