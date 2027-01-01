@@ -5859,8 +5859,20 @@ render();
 .f173-preview-warning{color:#78543c;background:#f9eee4;border:1px solid #e8d4c2;border-radius:10px;padding:9px 11px;margin:10px 0;line-height:1.4;font-size:14px}
 .f173-preview-warning[hidden]{display:none!important}
 @media print{#f173-day-alert,.f173-preview-warning{display:none!important}}
+
+#f173-day-alert .f174-ops{display:flex;flex-direction:column;gap:6px;flex:none;min-width:86px}
+#f173-day-alert .f174-ops button{width:100%;margin:0}
+#f173-day-alert .f174-remove,#f174-delete-dialog .f174-remove{color:#943b34;border-color:#d9b4a9;background:#fff8f5}
+#f173-day-alert .f174-copy-details{margin-top:3px;line-height:1.35}
+#f174-delete-dialog{width:min(450px,calc(100% - 24px));max-height:90dvh;overflow:auto;box-sizing:border-box;padding:20px;border:1px solid #e1e3dd;border-radius:20px;background:#fffefa;color:#214548}
+#f174-delete-dialog h2{margin:0 0 12px;font-size:23px}
+#f174-delete-dialog p{line-height:1.45;margin:10px 0}
+#f174-delete-dialog .f174-choice{display:block;width:100%;min-height:44px;margin:9px 0;white-space:normal;text-align:center}
+#f174-delete-dialog .f174-selected{padding:10px;background:#f3f5ef;border-radius:10px;overflow-wrap:anywhere}
+#f174-delete-dialog .f174-error{color:#983f36;font-size:14px}
+#f174-delete-dialog .f174-error:empty{display:none}
 </style>
-<script id="fenix-v173-duplicates">
+<script id="fenix-v174-duplicates">
 (function(){
 'use strict';
 const normalize=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
@@ -5896,29 +5908,100 @@ function proposalWarnings(chosen,lookup){
  return warnings;
 }
 window.f173ProposalWarnings=rows=>proposalWarnings(rows,activeRows);
+
+const isRecurring=t=>!!t?.repeat&&t.repeat!=='none';
+const canChangeSession=t=>['rutina','tarea'].includes(t.kind)&&((t.repeat&&t.repeat!=='none')||t.category==='Ejercicio');
+const canRemove=t=>['rutina','tarea'].includes(t?.kind)&&!t.fenixAnnualPlan;
+const exact=(a,b)=>normalize(a.name)===normalize(b.name)&&(a.time||'')===(b.time||'')&&(a.category||'')===(b.category||'')&&person(a)===person(b);
+const hasDone=(s,id,day)=>!!s.done?.[id+'@'+day]||Object.entries(s.partsDone||{}).some(([k,v])=>v&&k.startsWith(id+'@'+day+'@'));
+const idRecords=(obj,id)=>Object.fromEntries(Object.entries(obj||{}).filter(([k])=>k.startsWith(id+'@')));
+function applyRemoval(s,id,otherId,day,scope,now=new Date()){
+ const t=s.tasks.find(x=>x.id===id),other=s.tasks.find(x=>x.id===otherId);
+ if(id===otherId||!canRemove(t)||!other||!match(t,other))throw Error('La actividad o el duplicado ya no está disponible. Actualiza la agenda.');
+ if(hasDone(s,id,day))throw Error('Esta actividad tiene registros realizados en este día. Revísala antes de eliminarla.');
+ if(scope==='one'){
+  if(!canChangeSession(t)||!isRecurring(t))throw Error('Esta actividad no es una rutina recurrente compatible.');
+  const moves=s.exerciseMoves||(s.exerciseMoves={});
+  const moved=Object.entries(moves).find(([k,v])=>k.startsWith(id+'@')&&v?.to===day&&!v.skip);
+  const key=moved?.[0]||id+'@'+day;
+  moves[key]={skip:true};
+ }else if(scope==='all'){
+  if(s.routineArchive==null)s.routineArchive=[];
+  if(!Array.isArray(s.routineArchive))throw Error('El archivo de rutinas no es válido.');
+  // Archive only the chosen record; preserve any existing history and reminder links.
+  s.routineArchive.push({task:JSON.parse(JSON.stringify(t)),done:idRecords(s.done,id),parts:idRecords(s.partsDone,id),archivedAt:now.toISOString(),exerciseMoves:idRecords(s.exerciseMoves,id),routineTimes:s.routineTimes?.[id]||null,dayChoices:Object.keys(s.fenixDayChoices||{}).filter(d=>s.fenixDayChoices[d].includes(id))});
+  s.tasks=s.tasks.filter(x=>x.id!==id);
+  if(s.routineTimes)delete s.routineTimes[id];
+  if(s.exerciseMoves)for(const k of Object.keys(s.exerciseMoves))if(k.startsWith(id+'@'))delete s.exerciseMoves[k];
+  for(const d of Object.keys(s.fenixDayChoices||{}))s.fenixDayChoices[d]=s.fenixDayChoices[d].filter(x=>x!==id);
+  // Keep the reminder record so the existing synchronizer can retire its owned event.
+  // Leave completion history intact, as with the existing routine archive.
+ }else throw Error('Selecciona el alcance de la eliminación.');
+ return s;
+}
+function commitRemoval(id,otherId,day,scope){
+ const rows=activeRows(day),a=rows.find(t=>t.id===id),b=rows.find(t=>t.id===otherId);
+ if(!a||!b||!match(a,b))throw Error('La coincidencia ya no está en este día. Actualiza la agenda.');
+ const before=localStorage.getItem(KEY);
+ if(!before)throw Error('No se encontraron tus datos guardados. Actualiza Fénix antes de continuar.');
+ const stored=JSON.parse(before);
+ if(Object.keys(stored).some(k=>JSON.stringify(stored[k])!==JSON.stringify(state[k])))throw Error('Otra pestaña tiene cambios más recientes. Cierra las demás pestañas de Fénix y actualiza la habitual.');
+ const next=applyRemoval(JSON.parse(JSON.stringify(state)),id,otherId,day,scope);
+ fenixValidateBackup({format:'fenix-backup',version:1,records:{[KEY]:next}});
+ if(localStorage.getItem(KEY)!==before)throw Error('La agenda cambió mientras la revisabas. Actualiza Fénix.');
+ const raw=JSON.stringify(next);localStorage.setItem(KEY,raw);
+ if(localStorage.getItem(KEY)!==raw)throw Error('No se pudo verificar el guardado.');
+ state=next;
+}
+const repeats={daily:'Diaria',weekly:'Semanal',weekdays:'Días concretos',biweekly:'Cada 14 días',monthly:'Mensual',bimonthly:'Cada 2 meses',quarterly:'Trimestral',semiannual:'Semestral',yearly:'Anual'};
+const shortDate=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)?d.split('-').reverse().join('/'):'';
+function copyDetails(t,s=state){
+ const n=Object.values(idRecords(s.done,t.id)).filter(Boolean).length;
+ return [t.kind==='rutina'?'Rutina':t.kind==='tarea'?'Tarea':'Proyecto',isRecurring(t)?(repeats[t.repeat]||'Recurrente'):'Una vez',t.date?'Desde '+shortDate(t.date):'',n?n+' realizadas':'',s.fenixReminders2027?.items?.[t.id]?.config?.mode==='on'?'Con aviso':''].filter(Boolean).join(' · ');
+}
+
 const node=(tag,cls,txt)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(txt!==undefined)n.textContent=txt;return n};
 const dismissed=new Set();
 const pairKey=(a,b,d)=>JSON.stringify([d,[String(a.id),String(b.id)].sort()]);
-const canChangeSession=t=>['rutina','tarea'].includes(t.kind)&&((t.repeat&&t.repeat!=='none')||t.category==='Ejercicio');
+const dlg=node('dialog');dlg.id='f174-delete-dialog';dlg.setAttribute('aria-labelledby','f174-delete-title');document.body.append(dlg);
+function openDelete(t,other,day){
+ dlg.replaceChildren();
+ const heading=node('h2','','Eliminar actividad');heading.id='f174-delete-title';
+ const recurring=isRecurring(t),summary=node('div','f174-selected');summary.append(node('strong','',t.name),node('p','',[t.time||'Flexible',t.category,copyDetails(t)].filter(Boolean).join(' · ')));
+ dlg.append(heading,summary,node('p','','Solo se retirará esta copia. La otra actividad se conservará.'));
+ const error=node('p','f174-error');error.setAttribute('role','alert');
+ const action=(label,scope,danger=false)=>{const b=node('button','f174-choice'+(danger?' f174-remove':''),label);b.type='button';b.onclick=()=>{try{commitRemoval(t.id,other.id,day,scope);dlg.close();render()}catch(e){error.textContent='No se ha eliminado la actividad. '+e.message}};return b};
+ if(recurring&&canChangeSession(t)){
+  dlg.append(node('p','','Si solo sobra el '+shortDate(day)+':'),action('Omitir solo este día','one'));
+ }
+ if(recurring)dlg.append(node('p','','Si la rutina se creó dos veces, elimina esta copia y todas sus repeticiones. Se conservará una copia del historial en este navegador.'));
+ else dlg.append(node('p','','Se retirará de la agenda. Se conservará una copia de la actividad en este navegador.'));
+ if(state.fenixReminders2027?.items?.[t.id])dlg.append(node('p','','Sus avisos de Fénix se ajustarán al sincronizar con Google.'));
+ dlg.append(error,action(recurring?'Eliminar toda la rutina duplicada':'Eliminar esta actividad','all',true));
+ const cancel=node('button','f174-choice','Cancelar');cancel.type='button';cancel.onclick=()=>dlg.close();dlg.append(cancel);dlg.showModal();
+}
 function renderDay(){
  const root=document.getElementById('f162-home');if(!root)return;
  root.querySelector('#f173-day-alert')?.remove();
  const day=selected||iso(new Date()),all=pairs(activeRows(day),day,state.done||{}).filter(([a,b])=>!dismissed.has(pairKey(a,b,day)));
  if(!all.length)return;
  const box=node('section','f162-home-card');box.id='f173-day-alert';
- box.append(node('h3','','Posibles actividades duplicadas'),node('p','','Son actividades parecidas del mismo día. Pueden ser intencionadas; no se ha borrado ni cambiado nada.'));
+ box.append(node('h3','',all.every(([a,b])=>exact(a,b))?'Actividades duplicadas':'Posibles actividades duplicadas'),node('p','','Revisa las coincidencias del mismo día. Puedes eliminar una copia o mantener ambas. Nada cambia sin tu decisión.'));
  for(const [a,b] of all){
   const pair=node('div','f173-pair');
-  for(const t of [a,b]){
+  for(const [i,t] of [a,b].entries()){
    const line=node('div','f173-line'),info=node('div'),done=!!state.done?.[t.id+'@'+day];
    info.append(node('strong','',t.name),node('small','',[t.time||'Flexible',t.category,done?'Realizada':'Pendiente'].filter(Boolean).join(' · ')));
-   line.append(info);
-   if(!done){
+   info.append(node('small','f174-copy-details',copyDetails(t)));line.append(info);
+   if(!done&&!hasDone(state,t.id,day)){
+    const ops=node('div','f174-ops');
     const review=node('button','mini',canChangeSession(t)?'Cambiar sesión':'Revisar');review.type='button';
     review.setAttribute('aria-label',(canChangeSession(t)?'Cambiar sesión de ':'Revisar ')+t.name);
     if(canChangeSession(t)){review.dataset.v147Occ=String(t.id);review.dataset.v147Day=day;}
     else review.onclick=()=>openEditor(t.id);
-    line.append(review);
+    ops.append(review);
+    if(canRemove(t)){const remove=node('button','mini f174-remove','Eliminar');remove.type='button';remove.setAttribute('aria-label','Eliminar copia '+(i+1)+': '+t.name);remove.onclick=()=>openDelete(t,i===0?b:a,day);ops.append(remove)}
+    line.append(ops);
    }
    pair.append(line);
   }
