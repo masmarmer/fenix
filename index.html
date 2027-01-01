@@ -5347,6 +5347,10 @@ const previous=render;render=function(){const result=previous.apply(this,argumen
 #f169-week-dialog [hidden]{display:none!important}
 #f169-week-dialog .f169-bottom{border-top:1px solid #e1e3dd;margin-top:12px;padding-top:12px}
 #f169-week-dialog .f169-row .f169-grid{margin:8px 0}
+#f169-week-dialog .f172-hint{display:block;color:#52716c;line-height:1.4;margin:5px 0 10px}
+#f172-saved{border:1px solid #dfe6dc;border-radius:12px;padding:10px;background:#edf2eb}
+#f172-saved-list .f172-saved-row{border-top:1px solid #d7e1d8;padding:8px 0;overflow-wrap:anywhere}
+#f172-saved-list .f172-saved-row strong,#f172-saved-list .f172-saved-row small{display:block;line-height:1.35}
 @media print{#f169-open,#f169-week-open,#f169-week-dialog{display:none!important}}
 </style>
 <script id="fenix-v169-week">
@@ -5382,6 +5386,65 @@ function parseLines(raw){
   if(!categories.includes(category))err('Línea '+(i+1)+': categoría no válida. Usa '+categories.join(', ')+'.');
   return {name,date,time,duration,category,key:JSON.stringify([date,normalized(name)]),wantedDate:date,wantedTime:time};
  });
+}
+// Understand common dictated lists locally. No microphone request or external AI service.
+const dayNames=['domingo','lunes','martes','miércoles','jueves','viernes','sábado'];
+const plainNorm=s=>normalized(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+const spokenVerbs='hacer|preparar|organizar|confeccionar|coser|terminar|revisar|publicar|comprar|ordenar|limpiar|llamar|escribir|gestionar|recoger|caminar|pasear|comprobar|estudiar|crear|editar|bordar|descansar|planificar|buscar|seleccionar|montar|diseñar';
+function splitSpoken(raw){
+ // Commas, semicolons, full stops and conjunctions which introduce a new action.
+ return raw.replace(new RegExp('\\s+(?:y|además|también)\\s+(?=(?:'+spokenVerbs+')\\b)','gi'),'\n')
+  .replace(/,(?!\d)|;|\.(?=\s+|$)/g,'\n').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+}
+function inferCategory(t){
+ const n=plainNorm(t);
+ if(/\b(fajin(?:es)?|bordar|bordado|costura|coser|confeccionar|instagram|publicar|reel|carrusel|proyecto|taller|materiales|patrones)\b/.test(n))return 'Proyecto';
+ if(/\b(limpiar|limpieza|cocina|dormitorio|lavadora|aspirar|salon|ordenar|compra)\b/.test(n))return 'Hogar';
+ if(/\b(paseo|caminar|gimnasio|entrenar|ejercicio|bicicleta)\b/.test(n))return 'Ejercicio';
+ if(/\b(crema|cremas|unguento|unguentos|cuidado facial|autocuidado)\b/.test(n))return 'Autocuidado';
+ if(/\b(meditacion|meditar|respiracion|comidas|alimentacion|descanso|vida saludable)\b/.test(n))return 'Bienestar';
+ return 'Otro';
+}
+function parseSpoken(raw,start,count,now=new Date()){
+ if(raw.includes('|'))return parseLines(raw);
+ if(raw.length>12000||!validDate(start)||!Number.isInteger(count)||count<1||count>7)err('Revisa el texto y las fechas del plan.');
+ const lead=/^(?:\s*(?:esta semana|la semana que viene|el objetivo es|tengo que|tenemos que|quiero|necesito|debo|hay que|también|además|primero|después|luego|y)\s+)+/i;
+ const rows=[];const days=Array.from({length:count},(_,i)=>add(start,i));
+ const lines=splitSpoken(raw);
+ for(let i=0;i<lines.length;i++){
+  let name=lines[i].replace(/^[-•]\s+/,'').replace(/^\d+[.)]\s+/,'').replace(lead,'').trim();
+  let date='',time='',duration=45;
+  // Explicit weekday or relative date only; never invent a date when unclear.
+  const wd=name.match(/\b(?:el |este |esta |para el )?(domingo|lunes|martes|miércoles|miercoles|jueves|viernes|sábado|sabado)\b/i);
+  const rel=name.match(/(?:^|\bpara\s+)(hoy|mañana|pasado mañana)\b/i);
+  if(wd&&rel)err('Actividad '+(i+1)+': indica un solo día.');
+  if(wd){
+   const idx=dayNames.findIndex(d=>plainNorm(d)===plainNorm(wd[1]));
+   date=days.find(d=>new Date(d+'T12:00:00').getDay()===idx)||'';
+   if(!date)err('Actividad '+(i+1)+': '+wd[1]+' no está en los días elegidos.');
+   name=name.replace(wd[0],' ').trim();
+  }else if(rel){date=add(iso(now),rel[1].toLowerCase()==='hoy'?0:rel[1].toLowerCase()==='mañana'?1:2);name=name.replace(rel[0],' ').trim();}
+  const when=name.match(/\b(?:a las|a la)\s+(\d{1,2})(?::([0-5]\d)|\s+y\s+(media|cuarto))?(?:\s+de la\s+(mañana|tarde|noche))?\b/i);
+  if(when){let h=Number(when[1]),m=when[2]?Number(when[2]):when[3]?.toLowerCase()==='media'?30:when[3]?15:0;const part=when[4]?.toLowerCase();
+   if(part==='tarde'||part==='noche'){if(h<12)h+=12;}else if(part==='mañana'&&h===12)h=0;
+   if(h>23||(!part&&h>=1&&h<=7))err('Actividad '+(i+1)+': escribe una hora de 24 horas, o indica si es por la mañana o por la tarde.');
+   time=timeOf(h*60+m);if(!timeOK(time))err('Actividad '+(i+1)+': hora no válida.');name=name.replace(when[0],' ').trim();
+  }
+  const dur=name.match(/\b(?:durante|por)\s+(?:(\d{1,3})\s*(minutos?|min|horas?)|((?:una|un|dos|tres)\s+horas?))(\s+y\s+media)?\b/i);
+  if(dur){const units=dur[2]?.toLowerCase();duration=dur[1]?Number(dur[1])*(units?.startsWith('hora')?60:1):dur[3].toLowerCase().startsWith('dos')?120:dur[3].toLowerCase().startsWith('tres')?180:60;if(dur[4])duration+=30;name=name.replace(dur[0],' ').trim()}
+  name=name.replace(lead,'').replace(/\s+/g,' ').replace(/^[\s,:-]+|[\s,:-]+$/g,'').trim();
+  if(!name||name.length>120||/[\x00-\x1f\x7f]/.test(name))err('Actividad '+(i+1)+': escribe un nombre breve.');
+  if(!Number.isInteger(duration)||duration<15||duration>180)err('Actividad '+(i+1)+': indica entre 15 y 180 minutos.');
+  if(date&&!days.includes(date))err('Actividad '+(i+1)+': la fecha queda fuera del intervalo que has elegido.');
+  const category=inferCategory(name);name=name.charAt(0).toUpperCase()+name.slice(1);
+  const quantity=name.match(/^(Hacer|Confeccionar|Coser|Bordar|Terminar) (\d|dos|tres|cuatro|cinco|seis|siete|ocho|nueve) (fajines|neceseres|bolsos|cintas)$/i);
+  const nums={dos:2,tres:3,cuatro:4,cinco:5,seis:6,siete:7,ocho:8,nueve:9},singular={fajines:'fajín',neceseres:'neceser',bolsos:'bolso',cintas:'cinta'};
+  const n=quantity&&(Number(quantity[2])||nums[quantity[2].toLowerCase()]);
+  const names=n>=2&&n<=9?Array.from({length:n},(_,k)=>quantity[1]+' '+singular[quantity[3].toLowerCase()]+' '+(k+1)):[name];
+  for(const name of names)rows.push({name,date,time,duration,category,key:JSON.stringify([date,normalized(name)]),wantedDate:date,wantedTime:time});
+ }
+ if(!rows.length||rows.length>maxRows)err('Introduce entre 1 y '+maxRows+' actividades.');
+ return rows;
 }
 const dayText=d=>new Date(d+'T12:00:00').toLocaleDateString('es-ES',{weekday:'long',day:'numeric',month:'short'});
 function durationOf(t){const d=Number(t.duration);return Number.isFinite(d)&&d>0?Math.min(1440,d):t.kind==='cita'?60:30}
@@ -5485,7 +5548,7 @@ function savePlan(chosen){
 }
 let rows=[],draftRange=null;
 const dlg=mk('dialog');dlg.id='f169-week-dialog';
-dlg.innerHTML='<h2>Organiza mi semana</h2><p>Escribe lo que tienes pendiente o pega el plan que te prepare ChatGPT. Fénix buscará huecos sin mover lo que ya tienes.</p><div class="f169-grid"><label>Desde<input id="f169-start" type="date"></label><label>Organizar<select id="f169-count"><option value="7">7 días</option><option value="1">Solo un día</option></select></label></div><label>Pendientes o plan de ChatGPT<textarea id="f169-input" maxlength="12000" placeholder="Preparar materiales&#10;Organizar papeles&#10;Terminar un proyecto"></textarea></label><div class="f169-grid"><label>Carga<select id="f169-load"><option value="normal">Equilibrada · hasta 2 bloques/día</option><option value="light">Poca energía · 1 bloque/día</option></select></label><div class="f169-buttons"><button id="f169-generate" type="button" class="primary">Proponer horarios</button></div></div><details><summary>Cómo organiza y formato de importación</summary><p>Motor local, sin IA conectada. Respeta las horas de tu agenda Fénix, con 10 minutos de margen y tiempo libre entre bloques. Si falta duración, estima 30 minutos (60 para citas). No conoce todos los compromisos de Google Calendar ni los que no hayas registrado.</p><p>Una actividad por línea, o el formato: fecha AAAA-MM-DD | hora HH:mm | minutos | categoría | actividad. Las fechas propuestas se conservan; las horas se ajustan si hay conflicto. La carga equilibrada limita a 180 minutos de tareas nuevas por día (90 en carga suave).</p></details><div id="f169-status" class="f169-status" role="status" aria-live="polite"></div><section id="f169-preview" hidden><h3>Tu propuesta</h3><p>Elige lo que quieres añadir. Puedes modificar horarios y activar avisos solo donde los necesites. Las citas y rutinas anteriores no cambian.</p><div id="f169-rows"></div><div class="f169-bottom"><p id="f169-count-label"></p><button id="f169-save" type="button" class="primary" style="width:100%">Añadir a mi agenda</button></div></section><div class="f169-buttons"><button id="f169-close" type="button">Cerrar</button></div>';
+dlg.innerHTML='<h2>Organiza mi semana</h2><p>Escribe o dicta lo que tienes pendiente. Fénix propone horarios libres sin mover tus citas y rutinas.</p><div class="f169-grid"><label>Desde<input id="f169-start" type="date"></label><label>Organizar<select id="f169-count"><option value="7">7 días</option><option value="1">Solo un día</option></select></label></div><details id="f172-saved"><summary id="f172-saved-title">Planificación ya guardada</summary><div id="f172-saved-list"></div></details><label for="f169-input">Escribe o dicta tu lista</label><textarea id="f169-input" maxlength="12000" placeholder="Preparar materiales el lunes a las 11:00, revisar un proyecto el miércoles, ordenar el taller"></textarea><small class="f172-hint">Toca el texto y usa el micrófono del teclado de tu móvil. Separa las actividades con comas, puntos o nuevas líneas. No se activa un micrófono de Fénix.</small><div class="f169-grid"><label>Carga<select id="f169-load"><option value="normal">Equilibrada · hasta 2 bloques/día</option><option value="light">Poca energía · 1 bloque/día</option></select></label><div class="f169-buttons"><button id="f169-generate" type="button" class="primary">Proponer horarios</button></div></div><details><summary>Cómo organiza y formato de importación</summary><p>Motor local, sin IA conectada. Respeta las horas de tu agenda Fénix, con 10 minutos de margen y tiempo libre entre bloques. Si falta duración, estima 45 minutos por actividad; puedes ajustarla en la propuesta. No conoce todos los compromisos de Google Calendar ni los que no hayas registrado.</p><p>Puedes dictar varias actividades separadas por comas o puntos y mencionar días, horas y duración. Las cantidades explícitas de fajines, neceseres, bolsos o cintas se proponen como tareas separadas. También puedes usar una actividad por línea, o el formato: fecha AAAA-MM-DD | hora HH:mm | minutos | categoría | actividad. Las fechas propuestas se conservan; las horas se ajustan si hay conflicto. La carga equilibrada limita a 180 minutos de tareas nuevas por día (90 en carga suave).</p></details><div id="f169-status" class="f169-status" role="status" aria-live="polite"></div><section id="f169-preview" hidden><h3>Tu propuesta</h3><p>Elige lo que quieres añadir. Puedes modificar horarios y activar avisos solo donde los necesites. Las citas y rutinas anteriores no cambian.</p><div id="f169-rows"></div><div class="f169-bottom"><p id="f169-count-label"></p><button id="f169-save" type="button" class="primary" style="width:100%">Añadir a mi agenda</button></div></section><div class="f169-buttons"><button id="f169-close" type="button">Cerrar</button></div>';
 document.body.append(dlg);
 const status=(msg,warning=false)=>{const n=by('f169-status');n.textContent=msg;n.classList.toggle('f169-warn',warning)};
 function updateCount(){
@@ -5505,17 +5568,26 @@ function showRows(){
    const grid=mk('div','f169-grid'),dl=mk('label','','Día'),date=mk('input');date.type='date';date.value=r.date;date.min=draftRange.start;date.max=add(draftRange.start,draftRange.count-1);date.setAttribute('aria-label','Día de '+r.name);
    const tl=mk('label','','Hora'),time=mk('input');time.type='time';time.value=r.time;time.setAttribute('aria-label','Hora de '+r.name);
    date.onchange=()=>{r.date=date.value;};time.onchange=()=>{r.time=time.value;};dl.append(date);tl.append(time);grid.append(dl,tl);card.append(grid);
+   const editGrid=mk('div','f169-grid'),du=mk('label','','Duración (min)'),di=mk('input');di.type='number';di.min='15';di.max='180';di.step='5';di.value=r.duration;di.setAttribute('aria-label','Duración de '+r.name);di.onchange=()=>{r.duration=Number(di.value);info.textContent=r.category+' · '+r.duration+' min'};du.append(di);
+   const cat=mk('label','','Categoría'),select=mk('select');select.setAttribute('aria-label','Categoría de '+r.name);for(const c of categories){const opt=mk('option','',c);opt.value=c;select.append(opt)}select.value=r.category;select.onchange=()=>{r.category=select.value;info.textContent=r.category+' · '+r.duration+' min'};cat.append(select);editGrid.append(du,cat);card.append(editGrid);
    const alarm=mk('label','f169-check'),a=mk('input');a.type='checkbox';a.checked=r.alarm;a.onchange=()=>{r.alarm=a.checked;updateCount()};alarm.append(a,mk('span','','Avisarme a esa hora'));card.append(alarm);
   }
   list.append(card);
  }
  by('f169-preview').hidden=false;updateCount();
 }
-function invalidate(){if(!draftRange)return;rows=[];draftRange=null;by('f169-preview').hidden=true;status('Has cambiado el plan. Pulsa Proponer horarios para revisarlo de nuevo.')}
+function showSaved(){
+ const from=by('f169-start').value,count=Number(by('f169-count').value),list=by('f172-saved-list');list.replaceChildren();if(!validDate(from)||!Number.isInteger(count))return;
+ const until=add(from,count-1),saved=state.tasks.filter(t=>t.fenixWeekImportKey&&validDate(t.date)&&t.date>=from&&t.date<=until).sort((a,b)=>a.date.localeCompare(b.date)||(a.time||'').localeCompare(b.time||''));
+ by('f172-saved-title').textContent='Planificación guardada en este navegador · '+saved.length;
+ if(!saved.length){list.append(mk('p','','No hay actividades añadidas mediante Organiza mi semana en estas fechas. Tus otras citas y rutinas siguen en la agenda.'));return;}
+ for(const t of saved){const row=mk('div','f172-saved-row');row.append(mk('small','',dayText(t.date)+' · '+(t.time||'Flexible')),mk('strong','',t.name),mk('small','',t.category+(state.done[t.id+'@'+t.date]?' · realizada':' · pendiente')));list.append(row)}
+}
+function invalidate(){showSaved();if(!draftRange)return;rows=[];draftRange=null;by('f169-preview').hidden=true;status('Has cambiado el plan. Pulsa Proponer horarios para revisarlo de nuevo.')}
 for(const id of ['f169-input','f169-start','f169-count','f169-load'])by(id).addEventListener('input',invalidate);
 by('f169-generate').onclick=()=>{
  try{
-  const items=parseLines(by('f169-input').value),start=by('f169-start').value,count=Number(by('f169-count').value);
+  const start=by('f169-start').value,count=Number(by('f169-count').value),items=parseSpoken(by('f169-input').value,start,count);
   rows=makePlan(items,start,count,by('f169-load').value==='light');draftRange={start,count};showRows();
   const skipped=rows.filter(r=>!r.chosen).length;status(skipped?skipped+' actividades sin asignar o ya registradas. Revisa antes de guardar.':'Horarios propuestos. Nada se ha añadido todavía.',!!skipped);
  }catch(e){rows=[];draftRange=null;by('f169-preview').hidden=true;status(e.message,true)}
@@ -5531,7 +5603,7 @@ by('f169-save').onclick=()=>{
  }catch(e){status('No se ha añadido el plan: '+e.message,true)}
 };
 by('f169-close').onclick=()=>dlg.close();
-function open(){if(!by('f169-start').value){const now=todayKey();by('f169-start').min=now;by('f169-start').value=selected&&validDate(selected)&&selected>=now?selected:now}dlg.showModal()}
+function open(){if(!by('f169-start').value){const now=todayKey();by('f169-start').min=now;by('f169-start').value=selected&&validDate(selected)&&selected>=now?selected:now}showSaved();dlg.showModal()}
 const prev=render;
 render=function(){
  const result=prev.apply(this,arguments);
@@ -5559,8 +5631,11 @@ render();
 #f170-editorial-dialog .f170-publication small{display:block;color:#52716c;line-height:1.4;margin-top:3px}
 #f170-editorial-dialog [hidden]{display:none!important}
 #f170-editorial-dialog a{color:#24645c;text-decoration:underline}
+.f172-next-ig{display:block;width:100%;text-align:left;background:#edf2eb;border-color:#dbe4db;padding:10px 12px;margin:6px 0 12px;color:#214548}
+.f172-next-ig small,.f172-next-ig strong{display:block;line-height:1.35;overflow-wrap:anywhere}
+.f172-next-ig small{color:#52716c}
 .f170-row-source{display:block;color:#52716c!important;font-size:12px!important;margin:3px 0!important}
-@media print{#f170-editorial-dialog,#f170-menu{display:none!important}}
+@media print{#f170-editorial-dialog,#f170-menu,#f172-next-ig{display:none!important}}
 </style>
 <script id="fenix-v171-editorial">
 (()=>{
@@ -5748,7 +5823,15 @@ const oldRender=render;
 render=function(){
  const result=oldRender.apply(this,arguments);
  const nav=by('f161-secondary');if(nav&&!by('f170-menu')){const b=btn('Publicaciones de Instagram',()=>open());b.id='f170-menu';nav.append(b)}
- const root=by('f162-home');if(root)for(const card of root.querySelectorAll('.f162-day-row')){
+ const root=by('f162-home');
+ if(root){
+  const c=cache(),d=selected||nowDay();
+  if(c&&!c.rows.some(r=>r.date===d)){
+   const next=c.rows.filter(r=>r.date>d).sort((a,b)=>a.date.localeCompare(b.date)||a.time.localeCompare(b.time))[0];
+   const tools=root.querySelector('.f163-home-tools');if(next&&tools){const b=btn('',()=>{selected=next.date;tab='Hoy';searchText='';render()},'f172-next-ig');b.id='f172-next-ig';b.append(mk('small','','Próxima de Instagram · '+new Date(next.date+'T12:00:00').toLocaleDateString('es-ES',{weekday:'short',day:'numeric',month:'short'})+' · '+next.time),mk('strong','',activeStatus(next.status).prefix.replace(/^IG · /,'')+': '+next.theme));tools.after(b)}
+  }
+ }
+ if(root)for(const card of root.querySelectorAll('.f162-day-row')){
   const r=editorialRow(card.dataset.activityId);if(!r)continue;
   if(!card.querySelector('.f170-row-source'))card.querySelector('.content')?.append(mk('small','f170-row-source','Lokum & Lale · '+r.status));
   const edit=card.querySelector('button');if(edit){edit.textContent='Ver';edit.setAttribute('aria-label','Ver publicación '+r.theme)}
