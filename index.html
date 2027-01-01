@@ -1230,11 +1230,11 @@ async function fenixGoogleConnect(){
   fenixGoogleClient.requestAccessToken({prompt:''});
  });
 }
-async function fenixGoogleAPI(path,method='GET',data){
+async function fenixGoogleAPI(path,method='GET',data,extraHeaders={}){
  if(!fenixGoogleToken)throw Error('La conexión con Google no está activa. Vuelve a conectarte antes de intentarlo.');
  let r;
  try{
-  r=await fetch('https://www.googleapis.com/calendar/v3/'+path,{method,headers:{Authorization:'Bearer '+fenixGoogleToken,...(data?{'Content-Type':'application/json'}:{})},body:data?JSON.stringify(data):undefined});
+  r=await fetch('https://www.googleapis.com/calendar/v3/'+path,{method,headers:{Authorization:'Bearer '+fenixGoogleToken,...(data?{'Content-Type':'application/json'}:{}),...extraHeaders},body:data?JSON.stringify(data):undefined});
  }catch(err){const failure=Error('No se ha podido contactar con Google. Comprueba Internet y vuelve a intentarlo; revisa antes si el cambio aparece en Google Calendar para evitar duplicados.');failure.network=true;throw failure}
  const t=await r.text();let o={};try{o=JSON.parse(t)}catch(_){}
  if(!r.ok){
@@ -5013,4 +5013,534 @@ render();
 })();
 </script>
 
+
+<script>
+(function(){
+'use strict';
+const $=id=>document.getElementById(id);
+const LEGACY_PREF='widget.fenix-device-sync.v1',PREF='widget.fenix-device-sync.v2'; // Same owner, migration protects against older tabs. Local-only; never restored.
+const PREFIX='FENIX_WIDGET_AGENDA_V1:';
+const LABEL='Fénix · resumen para widget';
+const MARK='fenixAgendaSnapshot';
+const OWNER='fenixAgendaOwner';
+const DAY='fenixAgendaDay';
+const MAX=6800;
+const dateOK=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
+const add=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+const todayKey=()=>iso(new Date());
+const validPref=p=>p&&/^[a-f0-9]{32}$/.test(p.owner)&&typeof p.enabled==='boolean'&&typeof p.calendarId==='string'&&p.calendarId.length<=512&&typeof p.maskHealth==='boolean';
+const horizon=p=>p.days===7?7:2;
+const windowDays=(p,day)=>Array.from({length:horizon(p)},(_,i)=>add(day,i));
+const empty=()=>({owner:'',enabled:false,calendarId:'',calendarName:'',maskHealth:true,last:'',days:2});
+function pref(){try{const p=JSON.parse(localStorage.getItem(PREF)||localStorage.getItem(LEGACY_PREF)||'null');return validPref(p)?{...p,days:horizon(p)}:empty()}catch(e){return empty()}}
+function setPref(p){if(!validPref(p))throw Error('Configuración del widget inválida.');p={...p,days:horizon(p)};localStorage.setItem(PREF,JSON.stringify(p));if(localStorage.getItem(PREF)!==JSON.stringify(p))throw Error('No se pudo guardar la configuración.');localStorage.removeItem(LEGACY_PREF)}
+const uid=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+const clean=(s,n)=>String(s||'').replace(/[\x00-\x1f\x7f]/g,' ').replace(/\s+/g,' ').trim().slice(0,n);
+const timeOK=t=>typeof t==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+const available=()=>location.protocol==='https:'&&!!fenixGoogleToken&&!window.fenixGoogleNeedsRenewal&&navigator.onLine!==false;
+function guardSource(){
+ const raw=localStorage.getItem(KEY);
+ if(!raw)throw Error('No hay datos guardados en este navegador. Abre tu agenda habitual.');
+ const saved=JSON.parse(raw);
+ const sig=s=>JSON.stringify([s.tasks,s.done,s.exerciseMoves||{},s.fenixDayChoices||{}]);
+ if(sig(saved)!==sig(state))throw Error('La agenda de esta pestaña no coincide con los datos guardados. Abre o actualiza tu pestaña habitual antes de sincronizar.');
+ // Family dates have a separate source of truth.
+ const fraw=localStorage.getItem(FENIX_FAMILY_KEY);
+ if(fraw&&JSON.stringify(JSON.parse(fraw))!==JSON.stringify(fenixFamily))throw Error('Las fechas especiales de esta pestaña no están actualizadas.');
+}
+function rowsFor(day,maskHealth){
+ if(!dateOK(day))throw Error('Fecha incorrecta.');
+ const result=[],seen=new Set(),choice=new Set(state.fenixDayChoices?.[day]||[]);
+ const append=(key,t,name,cat,done)=>{
+  if(seen.has(key))return;seen.add(key);
+  cat=clean(cat,40)||'Otro';let title=clean(name,120)||'Actividad';
+  if(maskHealth&&/salud|m[eé]dic|medicaci[oó]n/i.test(cat))title='Actividad de salud';
+  result.push([timeOK(t)?t:t==='Todo el día'?'Todo el día':'Flexible',title,cat,!!done]);
+ };
+ // Identical criteria to Hoy: optional unscheduled routines appear only when selected or completed.
+ try{const h=typeof fenixHolidayAt==='function'?fenixHolidayAt(day):'';if(h)append('holiday:'+day,'Todo el día',h,'Fecha especial',false)}catch(e){}
+ for(const f of fenixFamily.filter(f=>f.status!=='Cancelado'&&familyOnDay(f,day)))append('family:'+f.id,f.time||'Todo el día',f.title,'Fecha especial',false);
+ for(const t of entries(day)){
+  const done=!!state.done[t.id+'@'+day],optional=(t.kind==='rutina'||t.category==='Ejercicio')&&!t.time&&t.category!=='Salud';
+  if(optional&&!choice.has(t.id)&&!done)continue;
+  append('task:'+t.id,t.time||'',t.name,t.category,done);
+ }
+ const rank=t=>t==='Todo el día'?'00:00a':timeOK(t)?t:'99:99';
+ return result.sort((a,b)=>rank(a[0]).localeCompare(rank(b[0])));
+}
+function b64(s){const bytes=new TextEncoder().encode(s);return btoa(String.fromCharCode(...bytes))}
+function decode(desc){
+ if(typeof desc!=='string')return null;
+ const m=desc.match(/FENIX_WIDGET_AGENDA_V1:([A-Za-z0-9+/=]+)/);if(!m||m[1].length>MAX)return null;
+ try{const q=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(m[1]),c=>c.charCodeAt(0))));return q.v===1&&dateOK(q.day)&&Array.isArray(q.rows)&&Number.isInteger(q.omitted)&&typeof q.updated==='string'?q:null}catch(e){return null}
+}
+function snapshot(day,maskHealth){
+ const all=rowsFor(day,maskHealth),rows=[];let q={v:1,day,updated:new Date().toISOString(),rows,omitted:all.length};
+ for(const item of all){if(rows.length>=100)break;rows.push(item);q.omitted=all.length-rows.length;if(b64(JSON.stringify(q)).length>MAX){rows.pop();q.omitted=all.length-rows.length;break}}
+ return q;
+}
+const signature=q=>JSON.stringify([q.day,q.rows,q.omitted]);
+const eventId=(p,day)=>'f165agenda'+p.owner+day.replace(/-/g,'');
+const ep=(cal,id)=>'calendars/'+encodeURIComponent(cal)+'/events'+(id?'/'+encodeURIComponent(id):'');
+const meta=e=>e?.extendedProperties?.private||{};
+function own(e,p,day){return !!e&&e.id===eventId(p,day)&&meta(e)[MARK]==='1'&&meta(e)[OWNER]===p.owner&&meta(e)[DAY]===day&&e.summary===LABEL&&e.start?.date===day&&(e.attendees||[]).length===0}
+function payload(q,p,creating){
+ const e={summary:LABEL,description:PREFIX+b64(JSON.stringify(q)),start:{date:q.day},end:{date:add(q.day,1)},visibility:'private',transparency:'transparent',reminders:{useDefault:false,overrides:[]},extendedProperties:{private:{[MARK]:'1',[OWNER]:p.owner,[DAY]:q.day}}};
+ if(creating)e.id=eventId(p,q.day);return e;
+}
+async function calendarList(){
+ const result=await fenixGoogleAPI('users/me/calendarList?maxResults=250');if(result.nextPageToken)throw Error('Hay más calendarios de los que se pueden verificar en esta prueba.');
+ return (result.items||[]).filter(c=>c.accessRole==='owner');
+}
+async function verifyCalendar(p){const a=await calendarList();const c=a.find(c=>c.id===p.calendarId);if(!c)throw Error('El calendario elegido ya no está disponible como propio.');return c}
+function sameSource(p){const now=pref();return now.enabled&&now.owner===p.owner&&now.calendarId===p.calendarId&&now.maskHealth===p.maskHealth&&horizon(now)===horizon(p)}
+async function one(p,q){
+ const base=ep(p.calendarId,eventId(p,q.day));let remote;
+ try{remote=await fenixGoogleAPI(base)}catch(e){if(e.status!==404&&e.status!==410)throw e}
+ if(remote){
+  if(!own(remote,p,q.day))throw Error('Ya existe un resumen en este calendario de otra sesión o modificado. No se ha sobrescrito.');
+  const old=decode(remote.description);
+  if(!old||old.day!==q.day)throw Error('El resumen existente no se reconoce. No se ha sobrescrito.');
+  if(signature(old)===signature(q)&&remote.reminders?.useDefault===false&&!(remote.reminders.overrides||[]).length&&remote.transparency==='transparent'&&remote.visibility==='private')return false;
+  if(!remote.etag)throw Error('No se pudo verificar la versión del resumen.');
+  if(!sameSource(p))throw Error('La sincronización se ha detenido.');
+  guardSource();if(signature(snapshot(q.day,p.maskHealth))!==signature(q))throw Error('La agenda cambió mientras se sincronizaba. Se reintentará.');
+  await fenixGoogleAPI(base+'?sendUpdates=none','PATCH',payload(q,p,false),{'If-Match':remote.etag});return true;
+ }
+ if(!sameSource(p))throw Error('La sincronización se ha detenido.');
+ guardSource();if(signature(snapshot(q.day,p.maskHealth))!==signature(q))throw Error('La agenda cambió mientras se sincronizaba. Se reintentará.');
+ // Check other installations before creating; the per-activation deterministic id prevents duplicate retries.
+ const list=await fenixGoogleAPI(ep(p.calendarId)+'?'+new URLSearchParams({maxResults:'250',privateExtendedProperty:DAY+'='+q.day,showDeleted:'false'}));
+ if(list.nextPageToken||(list.items||[]).some(e=>meta(e)[MARK]==='1'&&meta(e)[DAY]===q.day&&e.status!=='cancelled'&&!own(e,p,q.day)))throw Error('Otro navegador ya publica la agenda de este día. Pulsa «Recuperar agenda del widget» desde el navegador que contiene tus actividades.');
+ if(!sameSource(p))throw Error('La sincronización se ha detenido.');guardSource();if(signature(snapshot(q.day,p.maskHealth))!==signature(q))throw Error('La agenda cambió mientras se sincronizaba. Se reintentará.');
+ await fenixGoogleAPI(ep(p.calendarId)+'?sendUpdates=none','POST',payload(q,p,true));return true;
+}
+async function ownedEvents(p){
+ const params=new URLSearchParams({maxResults:'250',privateExtendedProperty:OWNER+'='+p.owner,showDeleted:'false'});
+ let res=await fenixGoogleAPI(ep(p.calendarId)+'?'+params.toString());if(res.nextPageToken)throw Error('Demasiados resúmenes para retirarlos de forma segura.');
+ return (res.items||[]).filter(e=>dateOK(meta(e)[DAY])&&own(e,p,meta(e)[DAY]));
+}
+async function removeOwned(p,days){
+ for(const e of await ownedEvents(p)){
+  const day=meta(e)[DAY];if(days&&days.includes(day))continue;
+  if(!e.etag)throw Error('No se pudo verificar un resumen; no se ha eliminado.');
+  await fenixGoogleAPI(ep(p.calendarId,e.id)+'?sendUpdates=none','DELETE',undefined,{'If-Match':e.etag});
+ }
+}
+// Recovery is scoped to the next seven dates and only exact machine-generated all-day mirrors.
+function strictMirror(e,day){
+ const m=meta(e),owner=m[OWNER];if(!dateOK(day)||!(/^[a-f0-9]{32}$/).test(owner||'')||e.status==='cancelled')return false;
+ if(!own(e,{owner},day)||e.end?.date!==add(day,1)||e.start?.dateTime||e.end?.dateTime||e.recurringEventId||(e.recurrence||[]).length||e.location||e.conferenceData||(e.attachments||[]).length)return false;
+ if(e.visibility!=='private'||e.transparency!=='transparent'||e.reminders?.useDefault!==false||(e.reminders?.overrides||[]).length||!e.etag)return false;
+ if(typeof e.description!=='string'||!/^FENIX_WIDGET_AGENDA_V1:[A-Za-z0-9+/=]+$/.test(e.description))return false;
+ const q=decode(e.description);return !!q&&q.day===day&&q.rows.length<=100&&q.omitted>=0&&Number.isFinite(Date.parse(q.updated))&&q.rows.every(r=>Array.isArray(r)&&r.length===4&&r.slice(0,3).every(x=>typeof x==='string')&&typeof r[3]==='boolean');
+}
+async function foreignMirrors(p,days){
+ const wanted=new Set(days);
+ const list=await fenixGoogleAPI(ep(p.calendarId)+'?'+new URLSearchParams({maxResults:'250',privateExtendedProperty:MARK+'=1',showDeleted:'false'}));
+ if(list.nextPageToken)throw Error('Demasiados resúmenes para verificar. No se ha retirado ninguno.');
+ const found=(list.items||[]).filter(e=>e.status!=='cancelled'&&meta(e)[MARK]==='1'&&wanted.has(meta(e)[DAY])&&meta(e)[OWNER]!==p.owner);
+ if(found.some(e=>!strictMirror(e,meta(e)[DAY])))throw Error('Hay un resumen modificado o no verificable. No se ha retirado ninguno.');
+ return found;
+}
+async function removeForeignConfirmed(p,found,days){
+ const wanted=new Set(days);
+ // Revalidate ALL the selected records before deleting any. If anything changed, ask again.
+ const verified=[];
+ for(const e of found){
+  if(!sameSource(p))throw Error('La configuración cambió. Vuelve a abrir la agenda.');
+  guardSource();let live;
+  try{live=await fenixGoogleAPI(ep(p.calendarId,e.id))}catch(err){if(err.status===404||err.status===410)continue;throw err}
+  if(!wanted.has(meta(live)[DAY])||meta(live)[OWNER]===p.owner||!strictMirror(live,meta(live)[DAY])||live.etag!==e.etag)throw Error('Un resumen cambió mientras se comprobaba. No se ha retirado ninguno.');
+  verified.push(live);
+ }
+ for(const e of verified){
+  if(!sameSource(p))throw Error('La configuración cambió. Repite la recuperación si hace falta.');
+  guardSource();
+  try{await fenixGoogleAPI(ep(p.calendarId,e.id)+'?sendUpdates=none','DELETE',undefined,{'If-Match':e.etag})}catch(err){if(err.status!==404&&err.status!==410)throw err}
+ }
+ return verified.length;
+}
+let busy=false,linked=[],lastSignature='',lastCheck=0,lastAttempt=0,failed=false,status='',timer=null;
+function note(s){status=s;updatePanel()}
+async function sync(force=false){
+ const p=pref();if(!p.enabled||busy||!available()||document.hidden)return;
+ try{guardSource()}catch(e){note(e.message);return}
+ const day=todayKey(),days=windowDays(p,day),snapshots=days.map(d=>snapshot(d,p.maskHealth)),sig=JSON.stringify([p.owner,p.calendarId,p.maskHealth,snapshots.map(signature)]);
+ if(!force&&((failed&&Date.now()-lastAttempt<300000)||(sig===lastSignature&&Date.now()-lastCheck<600000)))return;
+ lastAttempt=Date.now();
+ busy=true;updatePanel();
+ try{
+  await verifyCalendar(p);if(!sameSource(p))return;
+  for(const q of snapshots)await one(p,q);
+  if(!sameSource(p))return;
+  // Remove only old snapshots that were created by this installation. Never touch appointments or reminders.
+  await removeOwned(p,days);
+  if(!sameSource(p))return;
+  const now=pref();setPref({...now,last:new Date().toISOString()});lastCheck=Date.now();lastSignature=sig;failed=false;
+  note('Google confirmó '+(horizon(p)===7?'los siete días, desde hoy':'los resúmenes de hoy y mañana')+'. El widget se actualizará cuando Android sincronice el calendario.');
+ }catch(e){failed=true;lastCheck=Date.now();note('No se ha completado la actualización: '+String(e.message||e).slice(0,300))}
+ finally{busy=false;updatePanel()}
+}
+function schedule(){clearTimeout(timer);const p=pref();if(p.enabled&&available()&&!document.hidden)timer=setTimeout(()=>sync(),1000)}
+const dlg=document.createElement('dialog');dlg.id='f165-widget-dialog';
+dlg.innerHTML='<h2>Agenda en el widget</h2><p>El widget puede mostrar hoy y mañana, o siete días desde hoy si lo autorizas. Se envía a Google un resumen privado por día, con las rutinas elegidas y su estado, sin invitados, sin avisos y sin bloquear horarios. Los nombres, horas, categorías y estados se comparten con el calendario seleccionado; no se envían notas, correos, direcciones ni registros de salud. Elige un calendario personal que no compartas. Activa esta función en un único navegador.</p><div id="f165-status" class="f164-summary" role="status"></div><div class="f164-ops"><button type="button" id="f165-connect">Conectar Google</button><button type="button" id="f165-calendars">Elegir calendario</button></div><label>Calendario personal del widget<select id="f165-calendar"><option value="">Selecciona un calendario</option></select></label><label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="f165-mask" style="width:20px;height:20px;margin:0">Ocultar títulos de la categoría Salud</label><p class="subtle">Si otras categorías contienen información sensible, sus títulos también se enviarán. Solo se actualiza con Fénix abierto, conexión activa y Google autorizado. El widget no puede acceder directamente a Chrome. Para ver los siete días, cierra las pestañas de versiones de prueba anteriores.</p><details><summary>Vista previa de hoy (sin enviar)</summary><div id="f165-preview"></div></details><div class="f164-ops"><button type="button" id="f165-enable" class="primary">Activar agenda en widget</button><button type="button" id="f165-recover" class="primary">Recuperar agenda del widget</button><button type="button" id="f165-week">Ampliar a 7 días</button><button type="button" id="f165-sync">Actualizar ahora</button><button type="button" id="f165-stop">Desactivar y retirar resúmenes</button><button type="button" id="f165-close">Cerrar</button></div>';
+document.body.append(dlg);
+function preview(){const box=$('f165-preview');if(!box)return;box.replaceChildren();let all=rowsFor(todayKey(),$('f165-mask').checked);for(const r of all){const p=document.createElement('p');p.style.margin='6px 0';p.textContent=(r[3]?'✓ ':'')+r[0]+' · '+r[1]+' · '+r[2];box.append(p)}if(!all.length)box.textContent='No hay actividades programadas para hoy.'}
+function updatePanel(){
+ if(!dlg.open)return;const p=pref(),ready=available();
+ $('f165-status').textContent=(p.enabled?'Activado · '+horizon(p)+' días · '+p.calendarName:'Desactivado')+' · '+(!ready?(status?status+' ':'' )+'Google no está conectado. Los resúmenes anteriores no se actualizan.':status||(p.last?'Última confirmación: '+new Date(p.last).toLocaleString('es-ES'):'Aún no se ha enviado ninguna agenda.'));
+ $('f165-connect').disabled=location.protocol!=='https:'||ready||busy;$('f165-calendars').disabled=!ready||busy||!!p.calendarId;$('f165-enable').disabled=busy||!ready||p.enabled||!!p.calendarId||!linked.some(c=>c.id===$('f165-calendar').value);$('f165-recover').disabled=busy||!ready||!p.enabled;$('f165-recover').hidden=!p.enabled;$('f165-week').disabled=busy||!ready||!p.enabled;$('f165-week').textContent=horizon(p)===7?'Volver a 2 días':'Ampliar a 7 días';$('f165-sync').disabled=busy||!ready||!p.enabled;$('f165-stop').disabled=busy||!p.calendarId;$('f165-calendar').disabled=busy||!!p.calendarId;$('f165-mask').disabled=busy||!!p.calendarId;preview();
+}
+async function loadCalendars(){
+ try{linked=await calendarList();const p=pref(),sel=$('f165-calendar');sel.replaceChildren(new Option('Selecciona tu calendario personal',''));for(const c of linked)sel.append(new Option(c.summary||c.id,c.id));
+ if(p.calendarId){if(!linked.some(c=>c.id===p.calendarId))sel.append(new Option(p.calendarName||'Calendario anterior',p.calendarId));sel.value=p.calendarId}
+ else{const defaultId=fenixGoogleCfg.calendarId==='primary'?linked.find(c=>c.primary)?.id:fenixGoogleCfg.calendarId;if(linked.some(c=>c.id===defaultId))sel.value=defaultId}
+ updatePanel()}catch(e){note(e.message)}
+}
+$('f165-connect').onclick=async()=>{try{await fenixGoogleConnect();window.fenixGoogleNeedsRenewal=false;await loadCalendars();schedule()}catch(e){note(e.message)}};
+$('f165-calendars').onclick=loadCalendars;$('f165-calendar').onchange=updatePanel;$('f165-mask').onchange=updatePanel;
+$('f165-enable').onclick=async()=>{
+ if(!available()||busy||pref().calendarId)return;const cal=linked.find(c=>c.id===$('f165-calendar').value);if(!cal)return;
+ if(!confirm('¿Compartir con Google Calendar «'+cal.summary+'» los nombres, horas, categorías y estados de tu agenda de hoy y mañana, sin avisos? Esto puede incluir información privada. Solo se creará un resumen por día.'))return;
+ try{guardSource();const p={owner:uid(),enabled:true,calendarId:cal.id,calendarName:cal.summary||cal.id,maskHealth:$('f165-mask').checked,last:'',days:2};setPref(p);lastSignature='';status='';updatePanel();await sync(true)}catch(e){note(e.message)}
+};
+$('f165-sync').onclick=()=>sync(true);
+$('f165-recover').onclick=async()=>{
+ if(!available()||busy)return;const p=pref();if(!p.enabled)return;
+ let proceed=false;busy=true;updatePanel();
+ try{
+  guardSource();
+  const day=todayKey(),days=windowDays({...p,days:7},day);
+  if(!state.tasks.length)throw Error('Esta copia no contiene actividades. Abre tu agenda habitual antes de recuperar el widget.');
+  await verifyCalendar(p);if(!sameSource(p))throw Error('La configuración cambió.');
+  const found=await foreignMirrors(p,days),count=rowsFor(day,p.maskHealth).length;
+  if(!confirm('Usar este navegador como origen de la agenda del widget durante siete días. Hoy tienes '+count+' actividades. Se retirarán '+found.length+' resúmenes automáticos del otro navegador en tu calendario personal y se compartirán nombres, horas, categorías y estados de esta agenda; no se borrará ninguna cita, aviso ni tarea. Cierra las otras pestañas de Fénix. ¿Continuar?'))return;
+  if(!sameSource(p)||todayKey()!==day)throw Error('La configuración o la fecha cambió. Vuelve a intentarlo.');
+  guardSource();
+  await removeForeignConfirmed(p,found,days);
+  if(!sameSource(p))throw Error('La configuración cambió.');
+  setPref({...p,days:7});lastSignature='';failed=false;status='';proceed=true;
+ }catch(e){note('No se completó la recuperación: '+String(e.message||e).slice(0,300))}
+ finally{busy=false;updatePanel()}
+ if(proceed)await sync(true);
+};
+
+$('f165-week').onclick=async()=>{
+ if(!available()||busy)return;const p=pref();if(!p.enabled)return;
+ const days=horizon(p)===7?2:7;
+ const question=days===7?'¿Compartir con tu calendario personal los nombres, horas, categorías y estados de hoy y los seis días siguientes, sin generar avisos? Se mantiene la opción de ocultar títulos de Salud.':'¿Volver a compartir solo hoy y mañana? Se retirarán únicamente los resúmenes propios de los otros días, sin tocar las citas ni los avisos.';
+ if(!confirm(question))return;
+ try{guardSource();setPref({...p,days});lastSignature='';status='';updatePanel();await sync(true)}catch(e){note(e.message)}
+};
+$('f165-stop').onclick=async()=>{
+ if(busy)return;const p=pref();if(!p.calendarId)return;
+ if(!confirm('¿Desactivar la agenda del widget? Solo se retirarán los resúmenes propios de este navegador; no se borrará ninguna cita, tarea ni aviso.'))return;
+ try{setPref({...p,enabled:false});lastSignature='';if(!available()){note('Desactivado. Conecta Google y vuelve a pulsar «Desactivar y retirar resúmenes» para retirar los que ya se enviaron.');return}
+ busy=true;updatePanel();await verifyCalendar(p);await removeOwned(p,null);setPref({...p,enabled:false,calendarId:'',calendarName:'',last:''});note('Resúmenes retirados. Tus actividades y avisos siguen intactos.');await loadCalendars()
+ }catch(e){note('Desactivado. Retirada pendiente: '+e.message)}finally{busy=false;updatePanel()}
+};
+$('f165-close').onclick=()=>dlg.close();
+function open(){const p=pref();$('f165-mask').checked=p.maskHealth;dlg.showModal();updatePanel();if(available())loadCalendars()}
+const prevRestore=window.f164PrepareRestore;
+window.f164PrepareRestore=function(data){if(prevRestore&&!prevRestore(data))return false;const p=pref();if(p.enabled){if(!confirm('La restauración pausará la actualización del widget para que una copia antigua no sobrescriba el resumen de Google. ¿Continuar?'))return false;setPref({...p,enabled:false});note('Pausado tras recuperar una copia. Retira los resúmenes anteriores antes de volver a activar.')}return true};
+const prev=render;render=function(){prev();const nav=$('f161-secondary');if(nav&&!$('f165-menu')){const b=document.createElement('button');b.type='button';b.id='f165-menu';b.textContent='Agenda en widget';b.onclick=open;nav.append(b)}schedule();updatePanel()};
+window.addEventListener('online',schedule);document.addEventListener('visibilitychange',()=>{if(!document.hidden){schedule();updatePanel()}});
+window.addEventListener('storage',e=>{if(e.key===KEY||e.key===PREF||e.key===LEGACY_PREF){lastSignature='';schedule();updatePanel()}});
+setInterval(()=>sync(),30000);
+render();
+})();
+
+</script>
+<style id="fenix-v166-home-style">
+#f162-home .f166-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}
+#f162-home .f166-summary button{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;min-height:84px;gap:4px;padding:12px;text-align:left;background:#fffefa;border:1px solid #e1e3dd;border-radius:16px;box-shadow:none;color:#234448;white-space:normal;line-height:1.2}
+#f162-home .f166-summary strong{font-size:clamp(23px,5vw,32px);font-weight:750;color:#234448}
+#f162-home .f166-summary small{font-size:clamp(11px,2.7vw,14px);color:#52716c;line-height:1.3}
+#f162-home .f166-summary button[aria-pressed=true]{border-color:#b45e50;box-shadow:inset 0 0 0 1px #b45e50;background:#fcf2ec}
+#f162-home [data-f166-hidden]{display:none!important}
+#f162-home .f166-filter{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 10px;color:#52716c;font-size:13px}
+#f162-home .f166-filter button{padding:7px 10px;font-size:12px}
+#f162-home .f166-filter[hidden]{display:none!important}
+@media(max-width:370px){#f162-home .f166-summary{gap:5px}#f162-home .f166-summary button{padding:9px 7px;min-height:77px}}
+@media print{#f162-home .f166-filter,#f162-home .f166-summary{display:none!important}#f162-home [data-f166-hidden]{display:revert!important}}
+</style>
+<script id="fenix-v166-home">
+(()=>{
+'use strict';
+let mode='all', lastDate='';
+const node=(tag,cls,label)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(label!==undefined)n.textContent=label;return n};
+function enhance(){
+ const root=document.getElementById('f162-home');
+ if(!root){mode='all';lastDate='';return}
+ if(root.querySelector('.f166-summary'))return;
+ const date=root.querySelector('.f162-daynav input')?.value||'';
+ if(date!==lastDate){lastDate=date;mode='all'}
+ const cards=[...root.querySelectorAll(':scope > .f162-home-card')];
+ const heading=(c)=>c.querySelector('h3')?.textContent?.trim();
+ const agenda=cards.find(c=>heading(c)==='Mi agenda');
+ if(!agenda)return;
+ const timeline=agenda.querySelector('.f162-timeline');
+ if(!timeline)return;
+ const rows=[...timeline.querySelectorAll('.f162-day-row')];
+ const specials=[...agenda.querySelectorAll(':scope > .entry, :scope > .f162-special')];
+ const cites=rows.filter(r=>!r.querySelector('input[data-check]'));
+ const pending=rows.filter(r=>{const check=r.querySelector('input[data-check]');return check&&!check.checked});
+ const done=rows.filter(r=>r.querySelector('input[data-check]')?.checked);
+ const projects=state.tasks.filter(t=>t.kind==='proyecto'&&(t.projectStatus||'marcha')==='marcha').length;
+ const summary=node('div','f166-summary');summary.setAttribute('aria-label','Resumen del día');
+ const filters=node('div','f166-filter');const label=node('span');const reset=node('button','','Ver toda la agenda');reset.type='button';filters.append(label,reset);agenda.querySelector('.f162-card-head')?.after(filters);
+ const empty=node('p','f162-quiet');empty.setAttribute('role','status');empty.hidden=true;empty.style.display='none';agenda.append(empty);
+ const initialEmpty=timeline.querySelector(':scope > .f162-quiet');
+ const buttons={};
+ const apply=()=>{
+   const selected=mode==='citas'?new Set([...cites,...specials]):mode==='pendientes'?new Set(pending):null;
+   for(const r of [...rows,...specials]){if(selected&&!selected.has(r))r.setAttribute('data-f166-hidden','');else r.removeAttribute('data-f166-hidden')}
+   if(initialEmpty){if(selected)initialEmpty.setAttribute('data-f166-hidden','');else initialEmpty.removeAttribute('data-f166-hidden')}
+   filters.hidden=!selected;
+   label.textContent=mode==='citas'?'Citas y eventos':mode==='pendientes'?'Actividades pendientes':'';
+   empty.hidden=!selected||selected.size>0;empty.style.display=empty.hidden?'none':'';
+   empty.textContent=mode==='citas'?'No hay citas ni eventos en este día.':'No hay actividades pendientes en este día.';
+   for(const key of ['citas','pendientes'])buttons[key]?.setAttribute('aria-pressed',String(mode===key));
+ };
+ const add=(key,n,text,action)=>{const b=node('button');b.type='button';b.append(node('strong','',String(n)),node('small','',text));b.onclick=action;summary.append(b);buttons[key]=b;return b};
+ const filter=(key)=>{mode=mode===key?'all':key;apply();agenda.scrollIntoView({block:'nearest',behavior:'smooth'})};
+ add('citas',cites.length+specials.length,'Citas y eventos',()=>filter('citas'));
+ const pb=add('pendientes',pending.length,'Actividades pendientes',()=>filter('pendientes'));pb.setAttribute('aria-label',pending.length+' actividades pendientes; '+done.length+' realizadas');
+ const project=add('proyectos',projects,'Proyectos en marcha',()=>document.querySelector('[data-fenix-nav="Creatividad"]')?.click());
+ project.title='Proyectos registrados en marcha';
+ reset.onclick=()=>{mode='all';apply()};
+ const tools=root.querySelector('.f163-home-tools');(tools||root.querySelector('.f162-daynav')).before(summary);
+ // Move the existing cards, never copy or re-create records or detach handlers.
+ const thought=root.querySelector('.f163-thought'),info=root.querySelector('.f163-day-info');
+ const routine=cards.find(c=>heading(c)==='Rutinas flexibles'),alerts=cards.find(c=>heading(c)==='Avisos');
+ for(const card of [agenda,routine,alerts,thought,info])if(card)root.append(card);
+ apply();
+}
+const previous=render;render=function(){const result=previous.apply(this,arguments);enhance();return result};render();
+})();
+</script>
+<style id="fenix-v169-week-style">
+.f163-home-tools{flex-wrap:wrap}
+#f169-open,#f169-week-open{border-color:#9bb2aa;color:#214548}
+#f169-week-dialog{width:min(720px,calc(100% - 24px));max-height:90dvh;box-sizing:border-box;overflow:auto;padding:20px;border-radius:20px;background:#fffefa;color:#214548;border:1px solid #e1e3dd}
+#f169-week-dialog h2{margin:0 0 8px;font-size:23px}
+#f169-week-dialog h3{margin:16px 0 8px;font-size:17px}
+#f169-week-dialog p{line-height:1.45;margin:8px 0 14px}
+#f169-week-dialog label{display:block;color:#385753;font-size:14px;font-weight:600}
+#f169-week-dialog input:not([type=checkbox]),#f169-week-dialog textarea,#f169-week-dialog select{display:block;width:100%;margin-top:5px;min-height:44px;background:white;border:1px solid #ccd5ce;border-radius:10px;padding:8px;box-sizing:border-box;color:#214548;font-size:16px}
+#f169-week-dialog textarea{min-height:128px;resize:vertical;line-height:1.45}
+#f169-week-dialog .f169-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}
+#f169-week-dialog .f169-buttons{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+#f169-week-dialog .f169-buttons button{flex:1 1 125px;min-height:44px;white-space:normal}
+#f169-week-dialog .f169-status{padding:10px 12px;border-radius:11px;background:#edf2eb;font-size:14px;line-height:1.45}
+#f169-week-dialog .f169-status:empty{display:none}
+#f169-week-dialog .f169-warn{background:#f9eee4;color:#79533d}
+#f169-week-dialog .f169-day{color:#aa5d4e;font-size:14px;font-weight:700;margin:16px 0 6px}
+#f169-week-dialog .f169-row{padding:12px;background:#f4f5ef;border:1px solid #e1e6df;border-radius:12px;margin:8px 0}
+#f169-week-dialog .f169-check{display:flex;align-items:flex-start;gap:10px;line-height:1.4;margin:0}
+#f169-week-dialog input[type=checkbox]{flex:none;width:20px;height:20px;margin:0;accent-color:#214548}
+#f169-week-dialog .f169-check span{overflow-wrap:anywhere;min-width:0}
+#f169-week-dialog .f169-row small{display:block;margin:7px 0;overflow-wrap:anywhere}
+#f169-week-dialog details{margin:10px 0}
+#f169-week-dialog summary{cursor:pointer;color:#385753;font-weight:600;font-size:14px}
+#f169-week-dialog [hidden]{display:none!important}
+#f169-week-dialog .f169-bottom{border-top:1px solid #e1e3dd;margin-top:12px;padding-top:12px}
+#f169-week-dialog .f169-row .f169-grid{margin:8px 0}
+@media print{#f169-open,#f169-week-open,#f169-week-dialog{display:none!important}}
+</style>
+<script id="fenix-v169-week">
+(()=>{
+'use strict';
+const by=id=>document.getElementById(id);
+const mk=(tag,cls,label)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(label!==undefined)e.textContent=label;return e};
+const btn=(label,fn,cls='')=>{const b=mk('button',cls,label);b.type='button';b.onclick=fn;return b};
+const todayKey=()=>iso(new Date());
+const validDate=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
+const add=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+const timeOK=t=>typeof t==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+const mins=t=>Number(t.slice(0,2))*60+Number(t.slice(3,5));
+const timeOf=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+const normalized=s=>String(s||'').trim().normalize('NFC').replace(/\s+/g,' ').toLocaleLowerCase('es');
+const categories=['Proyecto','Hogar','Bienestar','Autocuidado','Ejercicio','Salud','Trabajo / estudios','Otro'];
+const windows=[[480,810],[960,1140]];
+const maxRows=35;
+const err=s=>{throw Error(s)};
+function parseLines(raw){
+ if(raw.length>12000)err('El texto es demasiado largo.');
+ const lines=raw.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+ if(!lines.length||lines.length>maxRows)err('Introduce entre 1 y '+maxRows+' actividades.');
+ return lines.map((line,i)=>{
+  const items=line.split('|').map(x=>x.trim());
+  let date='',time='',duration=45,category='Otro',name='';
+  if(items.length===5){[date,time,duration,category,name]=items;duration=Number(duration);
+   if(!validDate(date)||!timeOK(time))err('Línea '+(i+1)+': revisa fecha y hora.');
+  }else if(items.length===1){name=items[0].replace(/^[-•]\s+/,'').replace(/^\d+[.)]\s+/,'')}
+  else err('Línea '+(i+1)+': usa una actividad por línea, o fecha | hora | minutos | categoría | actividad.');
+  if(!name||name.length>120||/[\x00-\x1f\x7f]/.test(name))err('Línea '+(i+1)+': el nombre debe tener entre 1 y 120 caracteres.');
+  if(!Number.isInteger(duration)||duration<15||duration>180)err('Línea '+(i+1)+': la duración debe ser de 15 a 180 minutos.');
+  if(!categories.includes(category))err('Línea '+(i+1)+': categoría no válida. Usa '+categories.join(', ')+'.');
+  return {name,date,time,duration,category,key:JSON.stringify([date,normalized(name)]),wantedDate:date,wantedTime:time};
+ });
+}
+const dayText=d=>new Date(d+'T12:00:00').toLocaleDateString('es-ES',{weekday:'long',day:'numeric',month:'short'});
+function durationOf(t){const d=Number(t.duration);return Number.isFinite(d)&&d>0?Math.min(1440,d):t.kind==='cita'?60:30}
+function slotFor(t,d){
+ if(t.owner==='Mi pareja'&&t.kind!=='cita')return null;
+ if(!timeOK(t.time))return t.kind==='cita'?{start:0,end:1440,name:t.name}:null;
+ let start=mins(t.time),end=start+durationOf(t);
+ if(t.kind==='cita'){
+  if(t.date<d&&t.appointmentEndDate>=d)start=0;
+  if(t.appointmentEndDate>d)end=1440;
+  else if(timeOK(t.appointmentEndTime))end=mins(t.appointmentEndTime);
+  if(end<=start)end=1440;
+ }
+ return {start,end:Math.min(1440,end),name:t.name};
+}
+function dayTasks(d,s=state){return s.tasks.filter(t=>occurs(t,d))}
+function occupied(d,s=state){
+ const slots=dayTasks(d,s).map(t=>slotFor(t,d)).filter(Boolean);
+ // Reserve the first hour of timed family events. All-day holidays do not imply a busy day.
+ try{for(const f of fenixFamily.filter(f=>f.status!=='Cancelado'&&familyOnDay(f,d)&&timeOK(f.time)))slots.push({start:mins(f.time),end:Math.min(1440,mins(f.time)+60),name:f.title})}catch(e){}
+ return slots;
+}
+const conflict=(a,b)=>a.start<b.end+10&&a.end+10>b.start;
+function sameName(r,t){return normalized(r.name)===normalized(t.name)}
+function duplicate(r,s=state){
+ // A previously imported activity remains the same item even if moved or edited later.
+ if(s.tasks.some(t=>t.fenixWeekImportKey===r.key))return true;
+ return validDate(r.date)&&dayTasks(r.date,s).some(t=>sameName(r,t));
+}
+function makePlan(items,start,count,light,s=state,now=new Date()){
+ if(!validDate(start)||!Number.isInteger(count)||count<1||count>7||start<iso(now))err('Selecciona de 1 a 7 días, desde hoy.');
+ const days=Array.from({length:count},(_,i)=>add(start,i)),used=new Map(days.map(d=>[d,[]])),seen=new Set(),plan=[];
+ const cap=light?1:2,limit=light?90:180;
+ for(const item of items){
+  const r={...item,key:item.wantedDate?item.key:JSON.stringify([start,normalized(item.name),'plain']),chosen:true,alarm:false,reason:''};
+  if(seen.has(r.key)||s.tasks.some(t=>t.fenixWeekImportKey===r.key)){r.chosen=false;r.reason='Ya estaba en el plan o en tu agenda.';r.skipped=true;plan.push(r);continue}seen.add(r.key);
+  let dates=r.wantedDate?[r.wantedDate]:[...days].sort((a,b)=>used.get(a).length-used.get(b).length||a.localeCompare(b));
+  if(r.wantedDate&&!days.includes(r.wantedDate)){r.chosen=false;r.reason='Fuera del intervalo elegido.';r.skipped=true;plan.push(r);continue}
+  let found=false,already=false;
+  for(const d of dates){
+   if(dayTasks(d,s).some(t=>sameName(r,t))){already=true;continue}
+   const reserved=used.get(d),base=occupied(d,s);
+   if(reserved.length>=cap||reserved.reduce((n,x)=>n+x.duration,0)+r.duration>limit)continue;
+   const lower=d===iso(now)?now.getHours()*60+now.getMinutes()+10:0;
+   const candidates=[];
+   if(r.wantedTime)candidates.push(mins(r.wantedTime));
+   for(const [a,b] of windows)for(let k=a;k+r.duration<=b;k+=15)candidates.push(k);
+   // Try the closest available slot to the proposed hour, within protected working windows.
+   const candidatesSorted=[...new Set(candidates)].sort((a,b)=>r.wantedTime?Math.abs(a-mins(r.wantedTime))-Math.abs(b-mins(r.wantedTime))||a-b:a-b);
+   for(const t of candidatesSorted){
+    const slot={start:t,end:t+r.duration};
+    if(t<lower||!windows.some(([a,b])=>t>=a&&slot.end<=b)||[...base,...reserved].some(x=>conflict(slot,x)))continue;
+    r.date=d;r.time=timeOf(t);if(r.wantedTime&&r.time!==r.wantedTime)r.reason='Hora adaptada a tu agenda.';
+    reserved.push({...slot,duration:r.duration});found=true;break;
+   }
+   if(found)break;
+  }
+  if(!found){r.date=r.wantedDate||start;r.time='';r.chosen=false;r.reason=already?'Ya hay una actividad con ese nombre o no queda hueco.':'Sin hueco en la carga elegida. Puedes ajustar la fecha u hora.'}
+  plan.push(r);
+ }
+ return plan;
+}
+function validateRows(rows,start,count,s=state,now=new Date()){
+ if(!validDate(start)||!Number.isInteger(count)||count<1||count>7)err('Intervalo no válido.');
+ const chosen=rows.filter(r=>r.chosen);
+ if(!chosen.length)err('Selecciona al menos una actividad.');
+ const seen=new Set(),used=new Map();
+ for(const r of chosen){
+  if(!validDate(r.date)||r.date<start||r.date>add(start,count-1)||r.date<iso(now)||!timeOK(r.time))err('Revisa la fecha y hora de «'+r.name+'».');
+  if(!Number.isInteger(r.duration)||r.duration<15||r.duration>180||!categories.includes(r.category)||!r.name.trim()||r.name.length>120)err('Revisa los datos de «'+r.name+'».');
+  if(r.date===iso(now)&&mins(r.time)<=now.getHours()*60+now.getMinutes())err('La hora de «'+r.name+'» ya ha pasado.');
+  if(seen.has(r.key)||duplicate(r,s)||chosen.some(x=>x!==r&&x.date===r.date&&sameName(r,x)))err('«'+r.name+'» ya está en la agenda; desmárcala.');
+  seen.add(r.key);
+  const a={start:mins(r.time),end:mins(r.time)+r.duration};
+  if(a.end>1440)err('«'+r.name+'» termina después de medianoche.');
+  const slots=[...occupied(r.date,s),...(used.get(r.date)||[])];
+  const hit=slots.find(b=>conflict(a,b));if(hit)err('«'+r.name+'» coincide con «'+hit.name+'» o queda a menos de 10 minutos. Cambia la hora o desmárcala.');
+  (used.get(r.date)||used.set(r.date,[]).get(r.date)).push({...a,name:r.name});
+ }
+ return chosen;
+}
+function savePlan(chosen){
+ // Save one batch, keeping all existing activities and all their completion records.
+ const rawBefore=localStorage.getItem(KEY);
+ if(rawBefore){const stored=JSON.parse(rawBefore);if(JSON.stringify(stored.tasks)!==JSON.stringify(state.tasks)||JSON.stringify(stored.done)!==JSON.stringify(state.done))err('La agenda cambió en otra pestaña. Actualiza Fénix y revisa el plan.')}
+ const next=JSON.parse(JSON.stringify(state)),added=[];
+ for(const r of chosen){
+  const id=typeof crypto.randomUUID==='function'?crypto.randomUUID():'week-'+Date.now()+'-'+Math.random().toString(36).slice(2);
+  const t={id,name:r.name,kind:'tarea',category:r.category,owner:'Yo',area:'',date:r.date,time:r.time,repeat:'none',until:'',duration:String(r.duration),level:'',parts:'',notes:'',weekdays:[],fenixWeekImportKey:r.key};
+  next.tasks.push(t);added.push(t);
+  if(r.alarm){
+   if(typeof window.f164ApplyConfig!=='function')err('La función de avisos no está disponible.');
+   window.f164ApplyConfig(next,id,{mode:'on',dateMode:'activity',date:r.date,timeMode:'activity',time:r.time,lead:0,from:r.date,through:r.date,snoozes:{}});
+  }
+ }
+ fenixValidateBackup({format:'fenix-backup',version:1,records:{[KEY]:next}});
+ const raw=JSON.stringify(next);
+ localStorage.setItem(KEY,raw);
+ if(localStorage.getItem(KEY)!==raw)err('No se pudo verificar el guardado.');
+ state=next;return added;
+}
+let rows=[],draftRange=null;
+const dlg=mk('dialog');dlg.id='f169-week-dialog';
+dlg.innerHTML='<h2>Organiza mi semana</h2><p>Escribe lo que tienes pendiente o pega el plan que te prepare ChatGPT. Fénix buscará huecos sin mover lo que ya tienes.</p><div class="f169-grid"><label>Desde<input id="f169-start" type="date"></label><label>Organizar<select id="f169-count"><option value="7">7 días</option><option value="1">Solo un día</option></select></label></div><label>Pendientes o plan de ChatGPT<textarea id="f169-input" maxlength="12000" placeholder="Preparar materiales&#10;Organizar papeles&#10;Terminar un proyecto"></textarea></label><div class="f169-grid"><label>Carga<select id="f169-load"><option value="normal">Equilibrada · hasta 2 bloques/día</option><option value="light">Poca energía · 1 bloque/día</option></select></label><div class="f169-buttons"><button id="f169-generate" type="button" class="primary">Proponer horarios</button></div></div><details><summary>Cómo organiza y formato de importación</summary><p>Motor local, sin IA conectada. Respeta las horas de tu agenda Fénix, con 10 minutos de margen y tiempo libre entre bloques. Si falta duración, estima 30 minutos (60 para citas). No conoce todos los compromisos de Google Calendar ni los que no hayas registrado.</p><p>Una actividad por línea, o el formato: fecha AAAA-MM-DD | hora HH:mm | minutos | categoría | actividad. Las fechas propuestas se conservan; las horas se ajustan si hay conflicto. La carga equilibrada limita a 180 minutos de tareas nuevas por día (90 en carga suave).</p></details><div id="f169-status" class="f169-status" role="status" aria-live="polite"></div><section id="f169-preview" hidden><h3>Tu propuesta</h3><p>Elige lo que quieres añadir. Puedes modificar horarios y activar avisos solo donde los necesites. Las citas y rutinas anteriores no cambian.</p><div id="f169-rows"></div><div class="f169-bottom"><p id="f169-count-label"></p><button id="f169-save" type="button" class="primary" style="width:100%">Añadir a mi agenda</button></div></section><div class="f169-buttons"><button id="f169-close" type="button">Cerrar</button></div>';
+document.body.append(dlg);
+const status=(msg,warning=false)=>{const n=by('f169-status');n.textContent=msg;n.classList.toggle('f169-warn',warning)};
+function updateCount(){
+ const chosen=rows.filter(r=>r.chosen);by('f169-count-label').textContent=chosen.length+' actividades seleccionadas · '+chosen.filter(r=>r.alarm).length+' avisos';
+ by('f169-save').disabled=!chosen.length;
+}
+function showRows(){
+ const list=by('f169-rows');list.replaceChildren();
+ const ordered=[...rows].sort((a,b)=>(a.date||'9999').localeCompare(b.date||'9999')||(a.time||'99').localeCompare(b.time||'99'));
+ let day='';
+ for(const r of ordered){
+  if(r.date!==day){day=r.date;if(validDate(day))list.append(mk('div','f169-day',dayText(day)))}
+  const card=mk('div','f169-row'),label=mk('label','f169-check'),check=mk('input');check.type='checkbox';check.checked=r.chosen;check.disabled=!!r.skipped;check.onchange=()=>{r.chosen=check.checked;updateCount()};
+  label.append(check,mk('span','',r.name));card.append(label);
+  const info=mk('small','',r.category+' · '+r.duration+' min'+(r.reason?' · '+r.reason:''));card.append(info);
+  if(!r.skipped){
+   const grid=mk('div','f169-grid'),dl=mk('label','','Día'),date=mk('input');date.type='date';date.value=r.date;date.min=draftRange.start;date.max=add(draftRange.start,draftRange.count-1);date.setAttribute('aria-label','Día de '+r.name);
+   const tl=mk('label','','Hora'),time=mk('input');time.type='time';time.value=r.time;time.setAttribute('aria-label','Hora de '+r.name);
+   date.onchange=()=>{r.date=date.value;};time.onchange=()=>{r.time=time.value;};dl.append(date);tl.append(time);grid.append(dl,tl);card.append(grid);
+   const alarm=mk('label','f169-check'),a=mk('input');a.type='checkbox';a.checked=r.alarm;a.onchange=()=>{r.alarm=a.checked;updateCount()};alarm.append(a,mk('span','','Avisarme a esa hora'));card.append(alarm);
+  }
+  list.append(card);
+ }
+ by('f169-preview').hidden=false;updateCount();
+}
+function invalidate(){if(!draftRange)return;rows=[];draftRange=null;by('f169-preview').hidden=true;status('Has cambiado el plan. Pulsa Proponer horarios para revisarlo de nuevo.')}
+for(const id of ['f169-input','f169-start','f169-count','f169-load'])by(id).addEventListener('input',invalidate);
+by('f169-generate').onclick=()=>{
+ try{
+  const items=parseLines(by('f169-input').value),start=by('f169-start').value,count=Number(by('f169-count').value);
+  rows=makePlan(items,start,count,by('f169-load').value==='light');draftRange={start,count};showRows();
+  const skipped=rows.filter(r=>!r.chosen).length;status(skipped?skipped+' actividades sin asignar o ya registradas. Revisa antes de guardar.':'Horarios propuestos. Nada se ha añadido todavía.',!!skipped);
+ }catch(e){rows=[];draftRange=null;by('f169-preview').hidden=true;status(e.message,true)}
+};
+by('f169-save').onclick=()=>{
+ try{
+  if(!draftRange)err('Genera primero una propuesta.');
+  const chosen=validateRows(rows,draftRange.start,draftRange.count),alarms=chosen.filter(r=>r.alarm).length;
+  if(!confirm('¿Añadir '+chosen.length+' actividades nuevas a tu agenda'+(alarms?' y configurar '+alarms+' avisos de Google Calendar (requieren sincronización)':' sin avisos nuevos')+'? No se modificará lo que ya tienes. Si has activado la agenda del widget, los títulos de las actividades se compartirán con tu calendario según esa configuración.'))return;
+  const added=savePlan(chosen);const first=[...added].sort((a,b)=>a.date.localeCompare(b.date))[0];
+  rows=[];draftRange=null;by('f169-preview').hidden=true;by('f169-input').value='';dlg.close();selected=first.date;tab='Hoy';searchText='';if(by('search'))by('search').value='';render();
+  alert('Se añadieron '+added.length+' actividades.'+(alarms?' Los avisos se gestionan en Mis avisos cuando Google esté conectado.':'')+' Si la agenda del widget está activada, se actualizará al sincronizarse.');
+ }catch(e){status('No se ha añadido el plan: '+e.message,true)}
+};
+by('f169-close').onclick=()=>dlg.close();
+function open(){if(!by('f169-start').value){const now=todayKey();by('f169-start').min=now;by('f169-start').value=selected&&validDate(selected)&&selected>=now?selected:now}dlg.showModal()}
+const prev=render;
+render=function(){
+ const result=prev.apply(this,arguments);
+ const root=by('f162-home'),tools=root?.querySelector('.f163-home-tools');if(tools&&!by('f169-open')){const b=btn('Organiza mi semana',open);b.id='f169-open';tools.prepend(b)}
+ if(tab==='Semana'){const bar=by('f163-calendar-print');if(bar&&!by('f169-week-open')){const b=btn('Organiza mi semana',open);b.id='f169-week-open';bar.prepend(b)}}
+ const nav=by('f161-secondary');if(nav&&!by('f169-menu')){const b=btn('Organiza mi semana',open);b.id='f169-menu';nav.append(b)}
+ return result;
+};
+render();
+})();
+</script>
 </body></html>
