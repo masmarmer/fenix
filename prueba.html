@@ -5600,7 +5600,7 @@ by('f169-save').onclick=()=>{
  try{
   if(!draftRange)err('Genera primero una propuesta.');
   const chosen=validateRows(rows,draftRange.start,draftRange.count),alarms=chosen.filter(r=>r.alarm).length,similar=window.f173ProposalWarnings?.(chosen)||[];
-  if(!confirm('¿Añadir '+chosen.length+' actividades nuevas a tu agenda'+(alarms?' y configurar '+alarms+' avisos de Google Calendar (requieren sincronización)':' sin avisos nuevos')+'? '+(similar.length?'Hay '+similar.length+' posibles duplicados que has mantenido seleccionados. ':'')+'No se modificará lo que ya tienes. Si has activado la agenda del widget, los títulos de las actividades se compartirán con tu calendario según esa configuración.'))return;
+  if(!confirm('¿Añadir '+chosen.length+' actividades nuevas a tu agenda'+(alarms?' y configurar '+alarms+' avisos de Google Calendar (requieren sincronización)':' sin avisos nuevos')+'? '+(similar.length?(similar.length===1?'Hay un posible duplicado que has mantenido seleccionado. ':'Hay '+similar.length+' posibles duplicados que has mantenido seleccionados. '):'')+'No se modificará lo que ya tienes. Si has activado la agenda del widget, los títulos de las actividades se compartirán con tu calendario según esa configuración.'))return;
   const added=savePlan(chosen);const first=[...added].sort((a,b)=>a.date.localeCompare(b.date))[0];
   rows=[];draftRange=null;by('f169-preview').hidden=true;by('f169-input').value='';dlg.close();selected=first.date;tab='Hoy';searchText='';if(by('search'))by('search').value='';render();
   alert('Se añadieron '+added.length+' actividades.'+(alarms?' Los avisos se gestionan en Mis avisos cuando Google esté conectado.':'')+' Si la agenda del widget está activada, se actualizará al sincronizarse.');
