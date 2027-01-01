@@ -5042,7 +5042,7 @@ function guardSource(){
  const raw=localStorage.getItem(KEY);
  if(!raw)throw Error('No hay datos guardados en este navegador. Abre tu agenda habitual.');
  const saved=JSON.parse(raw);
- const sig=s=>JSON.stringify([s.tasks,s.done,s.exerciseMoves||{},s.fenixDayChoices||{}]);
+ const sig=s=>JSON.stringify([s.tasks,s.done,s.exerciseMoves||{},s.fenixDayChoices||{},s.fenixEditorial2027?.source||'',s.fenixEditorial2027?.rows||[]]);
  if(sig(saved)!==sig(state))throw Error('La agenda de esta pestaña no coincide con los datos guardados. Abre o actualiza tu pestaña habitual antes de sincronizar.');
  // Family dates have a separate source of truth.
  const fraw=localStorage.getItem(FENIX_FAMILY_KEY);
@@ -5397,7 +5397,7 @@ function slotFor(t,d){
  }
  return {start,end:Math.min(1440,end),name:t.name};
 }
-function dayTasks(d,s=state){return s.tasks.filter(t=>occurs(t,d))}
+function dayTasks(d,s=state){return [...s.tasks.filter(t=>occurs(t,d)),...(window.f170EditorialEntries?.(d,s)||[])]}
 function occupied(d,s=state){
  const slots=dayTasks(d,s).map(t=>slotFor(t,d)).filter(Boolean);
  // Reserve the first hour of timed family events. All-day holidays do not imply a busy day.
@@ -5466,7 +5466,7 @@ function validateRows(rows,start,count,s=state,now=new Date()){
 function savePlan(chosen){
  // Save one batch, keeping all existing activities and all their completion records.
  const rawBefore=localStorage.getItem(KEY);
- if(rawBefore){const stored=JSON.parse(rawBefore);if(JSON.stringify(stored.tasks)!==JSON.stringify(state.tasks)||JSON.stringify(stored.done)!==JSON.stringify(state.done))err('La agenda cambió en otra pestaña. Actualiza Fénix y revisa el plan.')}
+ if(rawBefore){const stored=JSON.parse(rawBefore);if(JSON.stringify(stored.tasks)!==JSON.stringify(state.tasks)||JSON.stringify(stored.done)!==JSON.stringify(state.done)||JSON.stringify(stored.fenixEditorial2027||null)!==JSON.stringify(state.fenixEditorial2027||null))err('La agenda cambió en otra pestaña. Actualiza Fénix y revisa el plan.')}
  const next=JSON.parse(JSON.stringify(state)),added=[];
  for(const r of chosen){
   const id=typeof crypto.randomUUID==='function'?crypto.randomUUID():'week-'+Date.now()+'-'+Math.random().toString(36).slice(2);
@@ -5540,6 +5540,290 @@ render=function(){
  const nav=by('f161-secondary');if(nav&&!by('f169-menu')){const b=btn('Organiza mi semana',open);b.id='f169-menu';nav.append(b)}
  return result;
 };
+render();
+})();
+</script>
+<style id="fenix-v170-editorial-style">
+#f170-editorial-dialog{width:min(660px,calc(100% - 24px));max-height:90dvh;overflow:auto;box-sizing:border-box;padding:20px;border:1px solid #e1e3dd;border-radius:20px;background:#fffefa;color:#214548}
+#f170-editorial-dialog h2{margin:0 0 8px;font-size:23px}
+#f170-editorial-dialog p{line-height:1.45;margin:8px 0 14px}
+#f170-editorial-dialog label{display:block;color:#385753;font-size:14px;font-weight:600}
+#f170-editorial-dialog input{display:block;box-sizing:border-box;width:100%;margin-top:5px;min-height:44px;background:white;border:1px solid #ccd5ce;border-radius:10px;padding:8px;color:#214548;font-size:16px}
+#f170-editorial-dialog .f170-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+#f170-editorial-dialog .f170-actions button{flex:1 1 125px;min-height:44px;white-space:normal}
+#f170-editorial-dialog .f170-status{padding:10px 12px;border-radius:11px;background:#edf2eb;font-size:14px;line-height:1.45;overflow-wrap:anywhere}
+#f170-editorial-dialog .f170-status:empty{display:none}
+#f170-editorial-dialog .f170-warn{background:#f9eee4;color:#79533d}
+#f170-editorial-dialog .f170-publication{padding:11px 12px;border:1px solid #e1e6df;background:#f4f5ef;border-radius:12px;margin:8px 0;overflow-wrap:anywhere}
+#f170-editorial-dialog .f170-publication strong{display:block;margin:4px 0}
+#f170-editorial-dialog .f170-publication small{display:block;color:#52716c;line-height:1.4;margin-top:3px}
+#f170-editorial-dialog [hidden]{display:none!important}
+#f170-editorial-dialog a{color:#24645c;text-decoration:underline}
+.f170-row-source{display:block;color:#52716c!important;font-size:12px!important;margin:3px 0!important}
+@media print{#f170-editorial-dialog,#f170-menu{display:none!important}}
+</style>
+<script id="fenix-v170-editorial">
+(()=>{
+'use strict';
+const by=id=>document.getElementById(id);
+const mk=(tag,cls,label)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(label!==undefined)e.textContent=label;return e};
+const btn=(label,action,cls='')=>{const b=mk('button',cls,label);b.type='button';b.onclick=action;return b};
+const FIELD='fenixEditorial2027';
+const SCOPE='https://www.googleapis.com/auth/spreadsheets.readonly';
+const RANGE="'Calendario'!B1:H501";
+const MAX=500;
+const PREFIX='f170-sheet-';
+const nowDay=()=>iso(new Date());
+const validDate=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
+const timeOK=t=>typeof t==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+const norm=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().replace(/\s+/g,' ').toLocaleLowerCase('es');
+const clean=(s,n)=>String(s??'').replace(/[\x00-\x1f\x7f]/g,' ').replace(/\s+/g,' ').trim().slice(0,n);
+const idOK=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{10,150}$/.test(s);
+const rowIdOK=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,60}$/.test(s);
+const keyFor=(source,r)=>PREFIX+source+'-'+r.id+'-'+norm(r.status).replace(/[^a-z0-9]+/g,'-');
+function sourceId(value){
+ const t=String(value||'').trim();
+ if(idOK(t))return t;
+ try{const u=new URL(t),m=u.pathname.match(/^\/spreadsheets\/d\/([A-Za-z0-9_-]{10,150})(?:\/|$)/);
+  if(u.protocol==='https:'&&u.hostname==='docs.google.com'&&m)return m[1];
+ }catch(e){}
+ throw Error('Pega el enlace de Google Sheets de tu calendario editorial.');
+}
+function dateValue(v){
+ const s=clean(v,25);
+ if(validDate(s))return s;
+ const m=s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+ if(!m)return '';
+ const d=m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0');
+ return validDate(d)?d:'';
+}
+function timeValue(v){
+ const m=clean(v,20).match(/^(\d{1,2}):([0-5]\d)(?::00)?$/);
+ if(!m)return '';
+ const t=m[1].padStart(2,'0')+':'+m[2];return timeOK(t)?t:'';
+}
+const statuses={
+ 'idea':{label:'Idea',prefix:'IG · Preparar'},
+ 'pendiente de material':{label:'Pendiente de material',prefix:'IG · Preparar material'},
+ 'en preparacion':{label:'En preparación',prefix:'IG · Revisar'},
+ 'lista para publicar':{label:'Lista para publicar',prefix:'IG · Publicar'},
+ 'programada':{label:'Programada',prefix:'IG · Comprobar publicación'}
+};
+const ignored=new Set(['publicada','cancelada','en reserva']);
+const activeStatus=s=>Object.prototype.hasOwnProperty.call(statuses,norm(s))?statuses[norm(s)]:null;
+function parseRows(values){
+ if(!Array.isArray(values)||values.length>MAX)throw Error('La hoja supera el límite de lectura o no contiene un calendario válido. No se modificará la última lectura.');
+ const heads=['id','estado','fecha prevista','hora (madrid)','tipo','tema','proximo paso / bloqueo'];
+ let h=-1,columns=[];
+ for(let i=0;i<Math.min(15,values.length);i++){
+  if(!Array.isArray(values[i]))continue;
+  const n=values[i].map(norm);if(heads.every(x=>n.includes(x))){h=i;columns=heads.map(x=>n.indexOf(x));break}
+ }
+ if(h<0||new Set(columns).size!==heads.length)throw Error('No se reconocen las columnas del calendario. Se esperaba ID, Estado, Fecha prevista, Hora (Madrid), Tipo, Tema y Próximo paso / bloqueo.');
+ const rows=[],missing=[],unknown=[],seen=new Set();
+ for(const line of values.slice(h+1)){
+  if(!Array.isArray(line))throw Error('Se recibió una fila no válida.');
+  const [id0,st0,date0,time0,type0,theme0,block0]=columns.map(i=>line[i]??'');
+  if(![id0,st0,date0,time0,type0,theme0,block0].some(v=>String(v).trim()))continue;
+  const id=String(id0).trim(),status=norm(st0),theme=clean(theme0,100),type=clean(type0,40),block=clean(block0,300);
+  if(!rowIdOK(id)||seen.has(id))throw Error('Hay un identificador de publicación vacío, repetido o incorrecto. Revisa la hoja antes de sincronizar.');
+  seen.add(id);
+  if(ignored.has(status))continue;
+  if(!activeStatus(status)){unknown.push({id,theme,status:clean(st0,40)||'Sin estado'});continue}
+  if(!theme)throw Error('Una publicación activa carece de tema. No se sustituirá la última lectura.');
+  const r={id,status:activeStatus(status).label,theme,type,block,date:dateValue(date0),time:timeValue(time0)};
+  if(!r.date||!r.time){missing.push(r);continue}
+  rows.push(r);
+ }
+ rows.sort((a,b)=>a.date.localeCompare(b.date)||a.time.localeCompare(b.time)||a.id.localeCompare(b.id));
+ return {rows,missing,unknown};
+}
+function validRow(r,requireDate){
+ return !!r&&rowIdOK(r.id)&&!!activeStatus(r.status)&&typeof r.theme==='string'&&r.theme.length>0&&r.theme.length<=100&&typeof r.type==='string'&&r.type.length<=40&&typeof r.block==='string'&&r.block.length<=300&&typeof r.date==='string'&&typeof r.time==='string'&&(requireDate?(validDate(r.date)&&timeOK(r.time)):((!r.date||validDate(r.date))&&(!r.time||timeOK(r.time))));
+}
+function validateCache(c){
+ if(c==null)return true;
+ if(c.version!==1||!idOK(c.source)||!Array.isArray(c.rows)||!Array.isArray(c.missing)||!Array.isArray(c.unknown)||c.rows.length+c.missing.length+c.unknown.length>MAX||typeof c.last!=='string'||!Number.isFinite(Date.parse(c.last)))throw Error('El calendario editorial guardado no es válido.');
+ if(c.rows.some(r=>!validRow(r,true))||c.missing.some(r=>!validRow(r,false))||c.unknown.some(r=>!r||!rowIdOK(r.id)||typeof r.theme!=='string'||r.theme.length>100||typeof r.status!=='string'||r.status.length>40))throw Error('Hay publicaciones editoriales guardadas no válidas.');
+ const all=[...c.rows,...c.missing,...c.unknown];if(new Set(all.map(r=>r.id)).size!==all.length)throw Error('Hay publicaciones duplicadas en el calendario editorial.');
+ return true;
+}
+const oldValidate=fenixValidateBackup;
+fenixValidateBackup=function(data){oldValidate(data);validateCache(data.records[KEY]?.[FIELD]);return true};
+function cache(s=state){const c=s[FIELD];try{validateCache(c);return c||null}catch(e){return null}}
+const sourceTask=(c,r)=>({
+ id:keyFor(c.source,r),name:(activeStatus(r.status).prefix+': '+r.theme).slice(0,120),kind:'tarea',category:'Proyecto',owner:'Yo',area:'',date:r.date,time:r.time,repeat:'none',until:'',duration:'20',level:'',parts:'',notes:'',weekdays:[],fenixEditorial:true
+});
+function matchesManual(t,r){
+ const name=norm(t.name),theme=norm(r.theme);
+ return t.category==='Proyecto'&&t.time===r.time&&occurs(t,r.date)&&theme&&name.includes(theme)&&(/\b(?:ig|instagram)\b/.test(name)||/publicar|publicacion/.test(name));
+}
+function editorialEntries(day,s=state){
+ const c=cache(s);if(!c)return [];
+ return c.rows.filter(r=>r.date===day&&!s.tasks.some(t=>matchesManual(t,r))).map(r=>sourceTask(c,r));
+}
+window.f170EditorialEntries=editorialEntries;
+function editorialRow(id,s=state){
+ const c=cache(s);return c?.rows.find(r=>keyFor(c.source,r)===id)||null;
+}
+const entriesBefore=entries;
+entries=function(day){return [...entriesBefore(day),...editorialEntries(day)].sort((a,b)=>(a.time||'99:99').localeCompare(b.time||'99:99'))};
+function sourceStateSignature(s){return JSON.stringify([s.tasks,s.done,s.partsDone||{},s.fenixEditorial2027||null])}
+function saveCache(c){
+ validateCache(c);
+ // Read-modify-write only the separate editorial field. Never copy data from another browser.
+ const raw=localStorage.getItem(KEY);
+ if(raw){const stored=JSON.parse(raw);if(sourceStateSignature(stored)!==sourceStateSignature(state)||Object.keys(stored).some(k=>JSON.stringify(stored[k])!==JSON.stringify(state[k])))throw Error('Esta pestaña tiene datos desactualizados. Cierra las demás pestañas de Fénix y actualiza la habitual.');}
+ const next=JSON.parse(JSON.stringify(state));
+ if(c)next[FIELD]=c;else delete next[FIELD];
+ fenixValidateBackup({format:'fenix-backup',version:1,records:{[KEY]:next}});
+ const serialized=JSON.stringify(next);localStorage.setItem(KEY,serialized);
+ if(localStorage.getItem(KEY)!==serialized)throw Error('No se pudo verificar el guardado.');
+ state=next;
+}
+function makeCache(source,parsed,last=new Date().toISOString()){
+ const c={version:1,source,last,rows:parsed.rows,missing:parsed.missing,unknown:parsed.unknown};validateCache(c);return c;
+}
+let token='',expires=0,working=false,client=null,libraryReady=false,preview=null,statusText='',statusWarning=false,lastAttempt=0,refreshTimer=null;
+const connected=()=>!!token&&Date.now()<expires-30000;
+function clearToken(){token='';expires=0;client=null}
+function apiError(response,o){
+ const reason=o?.error?.details?.find(x=>x.reason)?.reason||o?.error?.errors?.[0]?.reason||'';
+ if(response.status===401){clearToken();return Error('La autorización de Sheets ha caducado. Vuelve a conectar.')}
+ if(reason==='SERVICE_DISABLED'||reason==='accessNotConfigured'||/has not been used|is disabled/i.test(o?.error?.message||''))return Error('Google Sheets API no está habilitada en el proyecto OAuth de Fénix. No se han cambiado tus datos; pide ayuda antes de continuar.');
+ if(response.status===403)return Error('Google no concedió acceso de lectura a esta hoja. Comprueba que has elegido la cuenta correcta y aceptado el permiso de Sheets.');
+ if(response.status===404)return Error('No se encuentra la hoja con esta cuenta. Comprueba el enlace y la cuenta.');
+ if(response.status===429||response.status>=500)return Error('Google no está disponible ahora. Se conserva la última lectura.');
+ return Error('No se ha podido leer el calendario editorial (error '+response.status+'). Revisa el enlace y la pestaña Calendario.');
+}
+async function readSource(source){
+ if(!idOK(source)||!connected())throw Error('Conecta Google Sheets antes de leer el calendario.');
+ const url='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(source)+'/values/'+encodeURIComponent(RANGE)+'?valueRenderOption=FORMATTED_VALUE';
+ let r;
+ try{r=await fetch(url,{method:'GET',headers:{Authorization:'Bearer '+token},cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer'})}catch(e){throw Error('No se ha podido conectar con Google Sheets. Se conserva la última lectura.')}
+ let o={};try{o=await r.json()}catch(e){}
+ if(!r.ok)throw apiError(r,o);
+ return parseRows(o.values);
+}
+function authorize(){
+ if(location.protocol!=='https:')return Promise.reject(Error('Abre la web HTTPS de Fénix desde Chrome.'));
+ if(!libraryReady||!window.google?.accounts?.oauth2)return Promise.reject(Error('La conexión de Google aún no está lista.'));
+ if(!fenixGoogleCfg.clientId.endsWith('.apps.googleusercontent.com'))return Promise.reject(Error('Falta el cliente OAuth de Google en Ajustes.'));
+ return new Promise((resolve,reject)=>{
+  try{
+   client=google.accounts.oauth2.initTokenClient({client_id:fenixGoogleCfg.clientId,scope:SCOPE,include_granted_scopes:false,
+    callback:r=>{
+     if(r.error||!r.access_token||!google.accounts.oauth2.hasGrantedAllScopes(r,SCOPE)){clearToken();reject(Error('Google no ha concedido el permiso de lectura de Sheets.'));return}
+     const seconds=Number(r.expires_in);
+     if(!Number.isFinite(seconds)||seconds<=30){clearToken();reject(Error('La autorización no tiene una duración válida.'));return}
+     token=r.access_token;expires=Date.now()+seconds*1000;resolve();
+    },error_callback:()=>{clearToken();reject(Error('No se ha completado la autorización. Abre Fénix en Chrome, no desde el navegador integrado de otra aplicación.'))}});
+   client.requestAccessToken({prompt:''});
+  }catch(e){clearToken();reject(Error('No se ha podido abrir la autorización de Google.'))}
+ });
+}
+const dlg=mk('dialog');dlg.id='f170-editorial-dialog';
+dlg.innerHTML='<h2>Publicaciones de Instagram</h2><p>Conecta tu calendario editorial de Google Sheets para ver las fechas, horas y estado de cada publicación en Fénix.</p><label>Enlace del calendario editorial<input id="f170-link" type="url" autocomplete="off" placeholder="https://docs.google.com/spreadsheets/d/…"></label><details><summary>Privacidad y actualización</summary><p>Google solicitará permiso de lectura de tus hojas de cálculo. Fénix solo consulta las siete columnas editoriales de la hoja que elijas, no modifica Google Sheets y no publica en Instagram. El permiso permite leer otras hojas, pero Fénix no las consulta. La autorización se mantiene solo en memoria; al caducar o recargar tendrás que conectar de nuevo. Mientras Fénix está abierto y autorizado, revisa los cambios cada 10 minutos.</p><p>No se añaden ni borran tus tareas: se muestra una agenda editorial independiente. Los títulos y horarios visibles pueden compartirse con el widget según tu configuración anterior. No se generan avisos nuevos. Marcar una actividad en Fénix no modifica el estado de la publicación en Google Sheets.</p></details><div class="f170-status" id="f170-status" role="status" aria-live="polite"></div><div class="f170-actions"><button type="button" class="primary" id="f170-connect">Conectar y leer</button><button type="button" id="f170-refresh" hidden>Actualizar ahora</button></div><section id="f170-list" hidden><h3 id="f170-list-title">Próximas publicaciones</h3><div id="f170-rows"></div><div id="f170-issues"></div><div class="f170-actions"><button class="primary" type="button" id="f170-activate" hidden>Mostrar en mi agenda</button></div></section><div class="f170-actions"><button type="button" id="f170-source" hidden>Abrir la hoja original</button><button type="button" id="f170-stop" hidden>Desvincular</button><button type="button" id="f170-close">Cerrar</button></div>';
+document.body.append(dlg);
+function status(msg,warn=false){statusText=msg;statusWarning=warn;updatePanel()}
+function writeList(c,title){
+ const host=by('f170-rows'),issues=by('f170-issues');host.replaceChildren();issues.replaceChildren();by('f170-list-title').textContent=title;
+ if(!c){by('f170-list').hidden=true;return}
+ by('f170-list').hidden=false;
+ const visible=c.rows.filter(r=>r.date>=nowDay());
+ if(!visible.length)host.append(mk('p','','No hay publicaciones futuras con fecha y hora.'));
+ for(const r of visible){
+  const card=mk('div','f170-publication');card.dataset.editorialRow=r.id;
+  const date=new Date(r.date+'T12:00:00').toLocaleDateString('es-ES',{weekday:'long',day:'numeric',month:'short'});
+  card.append(mk('small','',date+' · '+r.time),mk('strong','',r.theme),mk('small','',r.type+' · '+r.status));
+  if(r.block)card.append(mk('small','',r.block));
+  if(state.tasks.some(t=>matchesManual(t,r)))card.append(mk('small','','Ya hay una actividad equivalente en Fénix; no se duplicará.'));
+  host.append(card);
+ }
+ if(c.missing.length||c.unknown.length){
+  const det=mk('details');det.append(mk('summary','','Sin mostrar por falta de horario o estado reconocido ('+(c.missing.length+c.unknown.length)+')'));
+  for(const r of [...c.missing,...c.unknown])det.append(mk('p','',r.theme+' · '+r.status));issues.append(det);
+ }
+}
+function updatePanel(){
+ if(!dlg.open)return;
+ const c=cache(),p=preview;
+ const n=by('f170-status');n.textContent=statusText||(c?'Vinculado · última lectura '+new Date(c.last).toLocaleString('es-ES')+' · '+(connected()?'Google Sheets conectado':'reconecta Google Sheets para actualizar'):'Sin vincular. Nada se ha compartido con tu agenda.');if(c&&!connected()&&statusText)n.textContent+=' · Google Sheets no está conectado; reconecta para actualizar.';n.classList.toggle('f170-warn',statusWarning||!!c&&!connected());
+ by('f170-link').disabled=working||!!c;
+ by('f170-connect').disabled=working||!libraryReady;by('f170-connect').textContent=connected()?'Leer calendario':'Conectar y leer';
+ by('f170-refresh').hidden=!c;by('f170-refresh').disabled=working||!connected();
+ by('f170-activate').hidden=!p;by('f170-activate').disabled=working;
+ by('f170-source').hidden=!c&&!p;by('f170-stop').hidden=!c;by('f170-stop').disabled=working;
+ writeList(p||c,p?'Vista previa · aún no guardada':'Próximas publicaciones');
+}
+async function refresh(force=false){
+ const c=cache();if(!c||!connected()||working||document.hidden)return;
+ if(!force&&Date.now()-lastAttempt<600000)return;
+ lastAttempt=Date.now();working=true;updatePanel();
+ try{
+  const fresh=makeCache(c.source,await readSource(c.source));
+  const latest=cache();if(!latest||latest.source!==c.source)throw Error('El calendario vinculado cambió.');
+  saveCache(fresh);preview=null;
+  status('Actualizado · '+new Date(fresh.last).toLocaleString('es-ES')+' · '+fresh.rows.filter(r=>r.date>=nowDay()).length+' publicaciones futuras.');
+  render();
+ }catch(e){status(e.message,true)}
+ finally{working=false;updatePanel()}
+}
+function activate(){
+ if(!preview||working)return;
+ const p=preview;
+ if(!state.tasks.length&&!confirm('Este navegador no contiene actividades habituales de Fénix. Si tienes otra agenda, cancela y abre Fénix en tu Chrome habitual. ¿Continuar de todos modos?'))return;
+ if(!confirm('¿Mostrar estas publicaciones de Google Sheets en tu agenda de Fénix? Se verá una agenda editorial independiente, que se actualizará al leer la hoja. No se borrarán ni moverán tus actividades. Si el widget está activado, sus títulos y horarios se incluirán según tu configuración.'))return;
+ try{saveCache(p);preview=null;lastAttempt=Date.now();status('Calendario editorial vinculado. '+p.rows.filter(r=>r.date>=nowDay()).length+' publicaciones futuras.');render()}catch(e){status(e.message,true)}
+}
+by('f170-link').oninput=()=>{preview=null;statusText='';statusWarning=false;updatePanel()};
+by('f170-connect').onclick=async()=>{
+ if(working)return;
+ let source;
+ try{source=cache()?.source||sourceId(by('f170-link').value)}catch(e){status(e.message,true);return}
+ working=true;updatePanel();
+ try{
+  if(!connected())await authorize();
+  const p=makeCache(source,await readSource(source));
+  if(cache()?.source===source){saveCache(p);lastAttempt=Date.now();preview=null;status('Calendario editorial actualizado.');render()}
+  else{preview=p;status('Lectura correcta. Revisa el contenido y pulsa Mostrar en mi agenda.')}
+ }catch(e){status(e.message,true)}
+ finally{working=false;updatePanel()}
+};
+by('f170-refresh').onclick=()=>refresh(true);by('f170-activate').onclick=activate;
+by('f170-source').onclick=()=>{const c=preview||cache();if(c)window.open('https://docs.google.com/spreadsheets/d/'+encodeURIComponent(c.source)+'/edit','_blank','noopener,noreferrer')};
+by('f170-stop').onclick=()=>{
+ if(working||!cache())return;
+ if(!confirm('¿Desvincular la hoja editorial? Solo dejarán de mostrarse las publicaciones leídas de Sheets. No se eliminarán tus actividades ni se modificará la hoja.'))return;
+ try{saveCache(null);clearToken();preview=null;by('f170-link').value='';status('Calendario editorial desvinculado.');render()}catch(e){status(e.message,true)}
+};
+by('f170-close').onclick=()=>dlg.close();
+async function open(row=null){
+ if(!dlg.open){const c=cache();if(c)by('f170-link').value='https://docs.google.com/spreadsheets/d/'+c.source+'/edit';dlg.showModal()}
+ updatePanel();
+ if(!libraryReady&&location.protocol==='https:'){
+  try{await fenixGoogleLoad();libraryReady=!!window.google?.accounts?.oauth2;updatePanel()}catch(e){status(e.message,true)}
+ }
+ if(row){const item=[...by('f170-rows').children].find(e=>e.dataset.editorialRow===row.id);item?.scrollIntoView({block:'center'})}
+}
+const oldEditor=openEditor;
+openEditor=function(id){const r=editorialRow(id);if(r){open(r);return}return oldEditor.apply(this,arguments)};
+const oldRender=render;
+render=function(){
+ const result=oldRender.apply(this,arguments);
+ const nav=by('f161-secondary');if(nav&&!by('f170-menu')){const b=btn('Publicaciones de Instagram',()=>open());b.id='f170-menu';nav.append(b)}
+ const root=by('f162-home');if(root)for(const card of root.querySelectorAll('.f162-day-row')){
+  const r=editorialRow(card.dataset.activityId);if(!r)continue;
+  if(!card.querySelector('.f170-row-source'))card.querySelector('.content')?.append(mk('small','f170-row-source','Google Sheets · '+r.status));
+  const edit=card.querySelector('button');if(edit){edit.textContent='Ver';edit.setAttribute('aria-label','Ver publicación '+r.theme)}
+  const check=card.querySelector('input[data-check]');if(check)check.setAttribute('aria-label','Marcar localmente '+r.theme+' (no cambia Google Sheets)');
+ }
+ return result;
+};
+function schedule(){clearTimeout(refreshTimer);if(cache()&&connected()&&!document.hidden)refreshTimer=setTimeout(()=>refresh(),1000)}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){schedule();updatePanel()}});
+window.addEventListener('online',schedule);
+setInterval(()=>refresh(),60000);
 render();
 })();
 </script>
