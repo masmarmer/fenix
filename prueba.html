@@ -5320,4 +5320,227 @@ function enhance(){
 const previous=render;render=function(){const result=previous.apply(this,arguments);enhance();return result};render();
 })();
 </script>
+<style id="fenix-v169-week-style">
+.f163-home-tools{flex-wrap:wrap}
+#f169-open,#f169-week-open{border-color:#9bb2aa;color:#214548}
+#f169-week-dialog{width:min(720px,calc(100% - 24px));max-height:90dvh;box-sizing:border-box;overflow:auto;padding:20px;border-radius:20px;background:#fffefa;color:#214548;border:1px solid #e1e3dd}
+#f169-week-dialog h2{margin:0 0 8px;font-size:23px}
+#f169-week-dialog h3{margin:16px 0 8px;font-size:17px}
+#f169-week-dialog p{line-height:1.45;margin:8px 0 14px}
+#f169-week-dialog label{display:block;color:#385753;font-size:14px;font-weight:600}
+#f169-week-dialog input:not([type=checkbox]),#f169-week-dialog textarea,#f169-week-dialog select{display:block;width:100%;margin-top:5px;min-height:44px;background:white;border:1px solid #ccd5ce;border-radius:10px;padding:8px;box-sizing:border-box;color:#214548;font-size:16px}
+#f169-week-dialog textarea{min-height:128px;resize:vertical;line-height:1.45}
+#f169-week-dialog .f169-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}
+#f169-week-dialog .f169-buttons{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+#f169-week-dialog .f169-buttons button{flex:1 1 125px;min-height:44px;white-space:normal}
+#f169-week-dialog .f169-status{padding:10px 12px;border-radius:11px;background:#edf2eb;font-size:14px;line-height:1.45}
+#f169-week-dialog .f169-status:empty{display:none}
+#f169-week-dialog .f169-warn{background:#f9eee4;color:#79533d}
+#f169-week-dialog .f169-day{color:#aa5d4e;font-size:14px;font-weight:700;margin:16px 0 6px}
+#f169-week-dialog .f169-row{padding:12px;background:#f4f5ef;border:1px solid #e1e6df;border-radius:12px;margin:8px 0}
+#f169-week-dialog .f169-check{display:flex;align-items:flex-start;gap:10px;line-height:1.4;margin:0}
+#f169-week-dialog input[type=checkbox]{flex:none;width:20px;height:20px;margin:0;accent-color:#214548}
+#f169-week-dialog .f169-check span{overflow-wrap:anywhere;min-width:0}
+#f169-week-dialog .f169-row small{display:block;margin:7px 0;overflow-wrap:anywhere}
+#f169-week-dialog details{margin:10px 0}
+#f169-week-dialog summary{cursor:pointer;color:#385753;font-weight:600;font-size:14px}
+#f169-week-dialog [hidden]{display:none!important}
+#f169-week-dialog .f169-bottom{border-top:1px solid #e1e3dd;margin-top:12px;padding-top:12px}
+#f169-week-dialog .f169-row .f169-grid{margin:8px 0}
+@media print{#f169-open,#f169-week-open,#f169-week-dialog{display:none!important}}
+</style>
+<script id="fenix-v169-week">
+(()=>{
+'use strict';
+const by=id=>document.getElementById(id);
+const mk=(tag,cls,label)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(label!==undefined)e.textContent=label;return e};
+const btn=(label,fn,cls='')=>{const b=mk('button',cls,label);b.type='button';b.onclick=fn;return b};
+const todayKey=()=>iso(new Date());
+const validDate=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
+const add=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+const timeOK=t=>typeof t==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+const mins=t=>Number(t.slice(0,2))*60+Number(t.slice(3,5));
+const timeOf=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+const normalized=s=>String(s||'').trim().normalize('NFC').replace(/\s+/g,' ').toLocaleLowerCase('es');
+const categories=['Proyecto','Hogar','Bienestar','Autocuidado','Ejercicio','Salud','Trabajo / estudios','Otro'];
+const windows=[[480,810],[960,1140]];
+const maxRows=35;
+const err=s=>{throw Error(s)};
+function parseLines(raw){
+ if(raw.length>12000)err('El texto es demasiado largo.');
+ const lines=raw.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+ if(!lines.length||lines.length>maxRows)err('Introduce entre 1 y '+maxRows+' actividades.');
+ return lines.map((line,i)=>{
+  const items=line.split('|').map(x=>x.trim());
+  let date='',time='',duration=45,category='Otro',name='';
+  if(items.length===5){[date,time,duration,category,name]=items;duration=Number(duration);
+   if(!validDate(date)||!timeOK(time))err('Línea '+(i+1)+': revisa fecha y hora.');
+  }else if(items.length===1){name=items[0].replace(/^[-•]\s+/,'').replace(/^\d+[.)]\s+/,'')}
+  else err('Línea '+(i+1)+': usa una actividad por línea, o fecha | hora | minutos | categoría | actividad.');
+  if(!name||name.length>120||/[\x00-\x1f\x7f]/.test(name))err('Línea '+(i+1)+': el nombre debe tener entre 1 y 120 caracteres.');
+  if(!Number.isInteger(duration)||duration<15||duration>180)err('Línea '+(i+1)+': la duración debe ser de 15 a 180 minutos.');
+  if(!categories.includes(category))err('Línea '+(i+1)+': categoría no válida. Usa '+categories.join(', ')+'.');
+  return {name,date,time,duration,category,key:JSON.stringify([date,normalized(name)]),wantedDate:date,wantedTime:time};
+ });
+}
+const dayText=d=>new Date(d+'T12:00:00').toLocaleDateString('es-ES',{weekday:'long',day:'numeric',month:'short'});
+function durationOf(t){const d=Number(t.duration);return Number.isFinite(d)&&d>0?Math.min(1440,d):t.kind==='cita'?60:30}
+function slotFor(t,d){
+ if(t.owner==='Mi pareja'&&t.kind!=='cita')return null;
+ if(!timeOK(t.time))return t.kind==='cita'?{start:0,end:1440,name:t.name}:null;
+ let start=mins(t.time),end=start+durationOf(t);
+ if(t.kind==='cita'){
+  if(t.date<d&&t.appointmentEndDate>=d)start=0;
+  if(t.appointmentEndDate>d)end=1440;
+  else if(timeOK(t.appointmentEndTime))end=mins(t.appointmentEndTime);
+  if(end<=start)end=1440;
+ }
+ return {start,end:Math.min(1440,end),name:t.name};
+}
+function dayTasks(d,s=state){return s.tasks.filter(t=>occurs(t,d))}
+function occupied(d,s=state){
+ const slots=dayTasks(d,s).map(t=>slotFor(t,d)).filter(Boolean);
+ // Reserve the first hour of timed family events. All-day holidays do not imply a busy day.
+ try{for(const f of fenixFamily.filter(f=>f.status!=='Cancelado'&&familyOnDay(f,d)&&timeOK(f.time)))slots.push({start:mins(f.time),end:Math.min(1440,mins(f.time)+60),name:f.title})}catch(e){}
+ return slots;
+}
+const conflict=(a,b)=>a.start<b.end+10&&a.end+10>b.start;
+function sameName(r,t){return normalized(r.name)===normalized(t.name)}
+function duplicate(r,s=state){
+ // A previously imported activity remains the same item even if moved or edited later.
+ if(s.tasks.some(t=>t.fenixWeekImportKey===r.key))return true;
+ return validDate(r.date)&&dayTasks(r.date,s).some(t=>sameName(r,t));
+}
+function makePlan(items,start,count,light,s=state,now=new Date()){
+ if(!validDate(start)||!Number.isInteger(count)||count<1||count>7||start<iso(now))err('Selecciona de 1 a 7 días, desde hoy.');
+ const days=Array.from({length:count},(_,i)=>add(start,i)),used=new Map(days.map(d=>[d,[]])),seen=new Set(),plan=[];
+ const cap=light?1:2,limit=light?90:180;
+ for(const item of items){
+  const r={...item,key:item.wantedDate?item.key:JSON.stringify([start,normalized(item.name),'plain']),chosen:true,alarm:false,reason:''};
+  if(seen.has(r.key)||s.tasks.some(t=>t.fenixWeekImportKey===r.key)){r.chosen=false;r.reason='Ya estaba en el plan o en tu agenda.';r.skipped=true;plan.push(r);continue}seen.add(r.key);
+  let dates=r.wantedDate?[r.wantedDate]:[...days].sort((a,b)=>used.get(a).length-used.get(b).length||a.localeCompare(b));
+  if(r.wantedDate&&!days.includes(r.wantedDate)){r.chosen=false;r.reason='Fuera del intervalo elegido.';r.skipped=true;plan.push(r);continue}
+  let found=false,already=false;
+  for(const d of dates){
+   if(dayTasks(d,s).some(t=>sameName(r,t))){already=true;continue}
+   const reserved=used.get(d),base=occupied(d,s);
+   if(reserved.length>=cap||reserved.reduce((n,x)=>n+x.duration,0)+r.duration>limit)continue;
+   const lower=d===iso(now)?now.getHours()*60+now.getMinutes()+10:0;
+   const candidates=[];
+   if(r.wantedTime)candidates.push(mins(r.wantedTime));
+   for(const [a,b] of windows)for(let k=a;k+r.duration<=b;k+=15)candidates.push(k);
+   // Try the closest available slot to the proposed hour, within protected working windows.
+   const candidatesSorted=[...new Set(candidates)].sort((a,b)=>r.wantedTime?Math.abs(a-mins(r.wantedTime))-Math.abs(b-mins(r.wantedTime))||a-b:a-b);
+   for(const t of candidatesSorted){
+    const slot={start:t,end:t+r.duration};
+    if(t<lower||!windows.some(([a,b])=>t>=a&&slot.end<=b)||[...base,...reserved].some(x=>conflict(slot,x)))continue;
+    r.date=d;r.time=timeOf(t);if(r.wantedTime&&r.time!==r.wantedTime)r.reason='Hora adaptada a tu agenda.';
+    reserved.push({...slot,duration:r.duration});found=true;break;
+   }
+   if(found)break;
+  }
+  if(!found){r.date=r.wantedDate||start;r.time='';r.chosen=false;r.reason=already?'Ya hay una actividad con ese nombre o no queda hueco.':'Sin hueco en la carga elegida. Puedes ajustar la fecha u hora.'}
+  plan.push(r);
+ }
+ return plan;
+}
+function validateRows(rows,start,count,s=state,now=new Date()){
+ if(!validDate(start)||!Number.isInteger(count)||count<1||count>7)err('Intervalo no válido.');
+ const chosen=rows.filter(r=>r.chosen);
+ if(!chosen.length)err('Selecciona al menos una actividad.');
+ const seen=new Set(),used=new Map();
+ for(const r of chosen){
+  if(!validDate(r.date)||r.date<start||r.date>add(start,count-1)||r.date<iso(now)||!timeOK(r.time))err('Revisa la fecha y hora de «'+r.name+'».');
+  if(!Number.isInteger(r.duration)||r.duration<15||r.duration>180||!categories.includes(r.category)||!r.name.trim()||r.name.length>120)err('Revisa los datos de «'+r.name+'».');
+  if(r.date===iso(now)&&mins(r.time)<=now.getHours()*60+now.getMinutes())err('La hora de «'+r.name+'» ya ha pasado.');
+  if(seen.has(r.key)||duplicate(r,s)||chosen.some(x=>x!==r&&x.date===r.date&&sameName(r,x)))err('«'+r.name+'» ya está en la agenda; desmárcala.');
+  seen.add(r.key);
+  const a={start:mins(r.time),end:mins(r.time)+r.duration};
+  if(a.end>1440)err('«'+r.name+'» termina después de medianoche.');
+  const slots=[...occupied(r.date,s),...(used.get(r.date)||[])];
+  const hit=slots.find(b=>conflict(a,b));if(hit)err('«'+r.name+'» coincide con «'+hit.name+'» o queda a menos de 10 minutos. Cambia la hora o desmárcala.');
+  (used.get(r.date)||used.set(r.date,[]).get(r.date)).push({...a,name:r.name});
+ }
+ return chosen;
+}
+function savePlan(chosen){
+ // Save one batch, keeping all existing activities and all their completion records.
+ const rawBefore=localStorage.getItem(KEY);
+ if(rawBefore){const stored=JSON.parse(rawBefore);if(JSON.stringify(stored.tasks)!==JSON.stringify(state.tasks)||JSON.stringify(stored.done)!==JSON.stringify(state.done))err('La agenda cambió en otra pestaña. Actualiza Fénix y revisa el plan.')}
+ const next=JSON.parse(JSON.stringify(state)),added=[];
+ for(const r of chosen){
+  const id=typeof crypto.randomUUID==='function'?crypto.randomUUID():'week-'+Date.now()+'-'+Math.random().toString(36).slice(2);
+  const t={id,name:r.name,kind:'tarea',category:r.category,owner:'Yo',area:'',date:r.date,time:r.time,repeat:'none',until:'',duration:String(r.duration),level:'',parts:'',notes:'',weekdays:[],fenixWeekImportKey:r.key};
+  next.tasks.push(t);added.push(t);
+  if(r.alarm){
+   if(typeof window.f164ApplyConfig!=='function')err('La función de avisos no está disponible.');
+   window.f164ApplyConfig(next,id,{mode:'on',dateMode:'activity',date:r.date,timeMode:'activity',time:r.time,lead:0,from:r.date,through:r.date,snoozes:{}});
+  }
+ }
+ fenixValidateBackup({format:'fenix-backup',version:1,records:{[KEY]:next}});
+ const raw=JSON.stringify(next);
+ localStorage.setItem(KEY,raw);
+ if(localStorage.getItem(KEY)!==raw)err('No se pudo verificar el guardado.');
+ state=next;return added;
+}
+let rows=[],draftRange=null;
+const dlg=mk('dialog');dlg.id='f169-week-dialog';
+dlg.innerHTML='<h2>Organiza mi semana</h2><p>Escribe lo que tienes pendiente o pega el plan que te prepare ChatGPT. Fénix buscará huecos sin mover lo que ya tienes.</p><div class="f169-grid"><label>Desde<input id="f169-start" type="date"></label><label>Organizar<select id="f169-count"><option value="7">7 días</option><option value="1">Solo un día</option></select></label></div><label>Pendientes o plan de ChatGPT<textarea id="f169-input" maxlength="12000" placeholder="Preparar materiales&#10;Organizar papeles&#10;Terminar un proyecto"></textarea></label><div class="f169-grid"><label>Carga<select id="f169-load"><option value="normal">Equilibrada · hasta 2 bloques/día</option><option value="light">Poca energía · 1 bloque/día</option></select></label><div class="f169-buttons"><button id="f169-generate" type="button" class="primary">Proponer horarios</button></div></div><details><summary>Cómo organiza y formato de importación</summary><p>Motor local, sin IA conectada. Respeta las horas de tu agenda Fénix, con 10 minutos de margen y tiempo libre entre bloques. Si falta duración, estima 30 minutos (60 para citas). No conoce todos los compromisos de Google Calendar ni los que no hayas registrado.</p><p>Una actividad por línea, o el formato: fecha AAAA-MM-DD | hora HH:mm | minutos | categoría | actividad. Las fechas propuestas se conservan; las horas se ajustan si hay conflicto. La carga equilibrada limita a 180 minutos de tareas nuevas por día (90 en carga suave).</p></details><div id="f169-status" class="f169-status" role="status" aria-live="polite"></div><section id="f169-preview" hidden><h3>Tu propuesta</h3><p>Elige lo que quieres añadir. Puedes modificar horarios y activar avisos solo donde los necesites. Las citas y rutinas anteriores no cambian.</p><div id="f169-rows"></div><div class="f169-bottom"><p id="f169-count-label"></p><button id="f169-save" type="button" class="primary" style="width:100%">Añadir a mi agenda</button></div></section><div class="f169-buttons"><button id="f169-close" type="button">Cerrar</button></div>';
+document.body.append(dlg);
+const status=(msg,warning=false)=>{const n=by('f169-status');n.textContent=msg;n.classList.toggle('f169-warn',warning)};
+function updateCount(){
+ const chosen=rows.filter(r=>r.chosen);by('f169-count-label').textContent=chosen.length+' actividades seleccionadas · '+chosen.filter(r=>r.alarm).length+' avisos';
+ by('f169-save').disabled=!chosen.length;
+}
+function showRows(){
+ const list=by('f169-rows');list.replaceChildren();
+ const ordered=[...rows].sort((a,b)=>(a.date||'9999').localeCompare(b.date||'9999')||(a.time||'99').localeCompare(b.time||'99'));
+ let day='';
+ for(const r of ordered){
+  if(r.date!==day){day=r.date;if(validDate(day))list.append(mk('div','f169-day',dayText(day)))}
+  const card=mk('div','f169-row'),label=mk('label','f169-check'),check=mk('input');check.type='checkbox';check.checked=r.chosen;check.disabled=!!r.skipped;check.onchange=()=>{r.chosen=check.checked;updateCount()};
+  label.append(check,mk('span','',r.name));card.append(label);
+  const info=mk('small','',r.category+' · '+r.duration+' min'+(r.reason?' · '+r.reason:''));card.append(info);
+  if(!r.skipped){
+   const grid=mk('div','f169-grid'),dl=mk('label','','Día'),date=mk('input');date.type='date';date.value=r.date;date.min=draftRange.start;date.max=add(draftRange.start,draftRange.count-1);date.setAttribute('aria-label','Día de '+r.name);
+   const tl=mk('label','','Hora'),time=mk('input');time.type='time';time.value=r.time;time.setAttribute('aria-label','Hora de '+r.name);
+   date.onchange=()=>{r.date=date.value;};time.onchange=()=>{r.time=time.value;};dl.append(date);tl.append(time);grid.append(dl,tl);card.append(grid);
+   const alarm=mk('label','f169-check'),a=mk('input');a.type='checkbox';a.checked=r.alarm;a.onchange=()=>{r.alarm=a.checked;updateCount()};alarm.append(a,mk('span','','Avisarme a esa hora'));card.append(alarm);
+  }
+  list.append(card);
+ }
+ by('f169-preview').hidden=false;updateCount();
+}
+function invalidate(){if(!draftRange)return;rows=[];draftRange=null;by('f169-preview').hidden=true;status('Has cambiado el plan. Pulsa Proponer horarios para revisarlo de nuevo.')}
+for(const id of ['f169-input','f169-start','f169-count','f169-load'])by(id).addEventListener('input',invalidate);
+by('f169-generate').onclick=()=>{
+ try{
+  const items=parseLines(by('f169-input').value),start=by('f169-start').value,count=Number(by('f169-count').value);
+  rows=makePlan(items,start,count,by('f169-load').value==='light');draftRange={start,count};showRows();
+  const skipped=rows.filter(r=>!r.chosen).length;status(skipped?skipped+' actividades sin asignar o ya registradas. Revisa antes de guardar.':'Horarios propuestos. Nada se ha añadido todavía.',!!skipped);
+ }catch(e){rows=[];draftRange=null;by('f169-preview').hidden=true;status(e.message,true)}
+};
+by('f169-save').onclick=()=>{
+ try{
+  if(!draftRange)err('Genera primero una propuesta.');
+  const chosen=validateRows(rows,draftRange.start,draftRange.count),alarms=chosen.filter(r=>r.alarm).length;
+  if(!confirm('¿Añadir '+chosen.length+' actividades nuevas a tu agenda'+(alarms?' y configurar '+alarms+' avisos de Google Calendar (requieren sincronización)':' sin avisos nuevos')+'? No se modificará lo que ya tienes. Si has activado la agenda del widget, los títulos de las actividades se compartirán con tu calendario según esa configuración.'))return;
+  const added=savePlan(chosen);const first=[...added].sort((a,b)=>a.date.localeCompare(b.date))[0];
+  rows=[];draftRange=null;by('f169-preview').hidden=true;by('f169-input').value='';dlg.close();selected=first.date;tab='Hoy';searchText='';if(by('search'))by('search').value='';render();
+  alert('Se añadieron '+added.length+' actividades.'+(alarms?' Los avisos se gestionan en Mis avisos cuando Google esté conectado.':'')+' Si la agenda del widget está activada, se actualizará al sincronizarse.');
+ }catch(e){status('No se ha añadido el plan: '+e.message,true)}
+};
+by('f169-close').onclick=()=>dlg.close();
+function open(){if(!by('f169-start').value){const now=todayKey();by('f169-start').min=now;by('f169-start').value=selected&&validDate(selected)&&selected>=now?selected:now}dlg.showModal()}
+const prev=render;
+render=function(){
+ const result=prev.apply(this,arguments);
+ const root=by('f162-home'),tools=root?.querySelector('.f163-home-tools');if(tools&&!by('f169-open')){const b=btn('Organiza mi semana',open);b.id='f169-open';tools.prepend(b)}
+ if(tab==='Semana'){const bar=by('f163-calendar-print');if(bar&&!by('f169-week-open')){const b=btn('Organiza mi semana',open);b.id='f169-week-open';bar.prepend(b)}}
+ const nav=by('f161-secondary');if(nav&&!by('f169-menu')){const b=btn('Organiza mi semana',open);b.id='f169-menu';nav.append(b)}
+ return result;
+};
+render();
+})();
+</script>
 </body></html>
